@@ -33,7 +33,9 @@ The job sheets sync at 12:03 and 18:00 while the browser is open. Job Radar's ow
 
 The list is grouped by when each job was posted: the last 24 hours first, then 1 to 3 days ago, then older ones. The run follows that order. Use **Posted any time** to show one period only.
 
-**Skip** takes a job off your list. **Already expired** does the same and marks it "maybe closed" in Job Radar. **Put back** undoes either until you reload the page.
+**Skip** takes a job off your list. **Already expired** does the same and marks it "maybe closed" in Job Radar. **Put back** undoes either (a skipped job only until you reload the page).
+
+**I applied** is on every job, even one that is still being filled. Press it once you've submitted a form yourself: the filling stops and Job Radar marks the job as applied. Most of the time you won't need it, because the site's own "thank you for applying" page is noticed. Closing a job's tab never takes it off your list.
 
 ## The Review page
 

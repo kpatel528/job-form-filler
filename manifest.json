@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Form Filler",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "description": "Works through your Job Radar list: opens each job, gets a tailored resume, fills the form. You press Submit.",
   "permissions": [
     "activeTab",

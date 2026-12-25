@@ -43,6 +43,7 @@ function inLane(fn) { const p = lane.then(fn, fn); lane = p.catch(() => {}); ret
 
 // ---------- tabs ----------
 async function open(j, url) {
+  j.opened = true;
   if (j.tab) { await chrome.tabs.update(j.tab, { url, active: true }); return; }
   let t;
   try { if (windowId) t = await chrome.tabs.create({ windowId, url, active: true }); } catch { windowId = null; }
@@ -58,7 +59,7 @@ chrome.tabs.onRemoved.addListener((id) => {
     if (j.tab !== id) continue;
     j.tab = j.child || null; j.child = null;
     if (!j.tab && j.state === "ready") { j.closedTab = true; draw(); }
-    else if (!j.tab && ["needs", "board"].includes(j.state)) { j.note = "You closed its tab"; draw(); }
+    else if (!j.tab && ["needs", "board"].includes(j.state)) { j.note = gone(j); draw(); }
   }
 });
 
@@ -67,6 +68,7 @@ const within = (ms, p) => Promise.race([p, sleep(ms).then(() => { throw stopped(
 const script = (what, ms = 20000) => within(ms, chrome.scripting.executeScript(what));
 const inject = (tabId, target, files) => script({ target: { tabId, ...target }, files });
 async function look(j) {
+  if (j.over) throw OVER();
   const tab = await chrome.tabs.get(j.tab);
   if (!isWeb(tab.url)) return { empty: true, url: tab.url || "", sig: tab.url || "" };
   if (isBoard(tab.url)) return { board: true, url: tab.url, sig: tab.url };
@@ -91,6 +93,7 @@ async function settled(j, from = "", ms = 30000) {
     if (j.child) { const old = j.tab; j.tab = j.child; j.child = null; chrome.tabs.remove(old).catch(() => {}); last = null; from = ""; continue; }
     let p;
     try { p = await look(j); } catch (e) {
+      if (e.over) throw e;
       if (/error page/i.test(e.message)) throw broken("The site didn't open");
       if (/permission|cannot access/i.test(e.message)) throw stopped("The browser doesn't let me read this site");
       if (/stopped responding/.test(e.message)) throw e;
@@ -106,9 +109,14 @@ async function settled(j, from = "", ms = 30000) {
 
 const stopped = (why) => Object.assign(new Error(why), { needs: true });
 const broken = (why) => Object.assign(new Error(why), { broken: true });
+// You said you applied while a job was still being worked on: every next step on it stops here.
+const OVER = () => Object.assign(new Error("You applied"), { over: true });
+// Closing a tab never takes a job off the list. Only you know whether you had sent it.
+const gone = (j) => (j.reached || j.passed ? "Its tab is closed. Did you submit it?" : "Its tab is closed. Open it again, or skip it.");
 
 // ---------- resume ----------
 async function getResume(j, jd) {
+  if (j.over) throw OVER();
   if (j.resume) return j.resume;
   const text = [j.jd, jd].filter(Boolean).sort((a, b) => b.length - a.length)[0] || "";
   say(j, "Building the resume. This can take a minute or two.");
@@ -147,13 +155,20 @@ async function park(j, why) {
 }
 async function guarded(j, work) {
   j.state = "working";
-  try { await work(); } catch (e) {
-    if (!j.tab && !e.broken && e.needs) return record(j, "skipped", e.message);
+  try { await Promise.race([work(), new Promise((_, no) => { j.end = () => no(OVER()); })]); } catch (e) {
+    if (j.over || e.over) return;
+    if (await sentIt(j)) return applied(j);
+    if (j.over) return;
     if ([401, 402, 409, 429].includes(e.status) || e.offline) { run.stop = true; j.state = "waiting"; j.note = ""; $("#now").textContent = "Stopped: " + e.message; await close(j); tell("needs", "The apply run stopped", e.message); draw(); return; }
+    if (j.tab && !(await chrome.tabs.get(j.tab).catch(() => null))) j.tab = null; // closed a moment ago
+    if (j.opened && !j.tab && !e.broken) return record(j, "needs", gone(j));
     if (e.broken) { await close(j); await record(j, "error", e.message); return ring("needs"); }
     await park(j, e.message);
   }
 }
+
+// Is the site already thanking you for this application? Only asked once the form was reached, so a job page can't look like it.
+async function sentIt(j) { try { return !!(j.tab && (j.reached || j.passed) && (await look(j)).done); } catch { return false; } }
 
 async function start(j) {
   await guarded(j, async () => {
@@ -183,14 +198,15 @@ async function go(j, from = "") {
     // Many sites send a closed job's link to their general careers page without saying so.
     const ref = j.url?.match(/[0-9a-f]{8}-[0-9a-f-]{27}|\d{5,}/i)?.[0];
     if (step === 0 && !j.passed && ref && !p.url.includes(ref) && !p.form && !p.apply && !p.password && !p.wall) p.closed ||= "The link now leads to a general careers page";
-    if (p.closed && !j.passed) { await close(j); return record(j, "closed", p.closed); }
+    if (p.closed && !j.passed && !j.reached) { await close(j); return record(j, "closed", p.closed); }
     if (p.wall) throw stopped("The site wants to check that you're human");
-    if (p.done && j.passed) return applied(j);
+    if (p.done && (j.passed || j.reached)) return applied(j);
     if (p.password) { await signIn(j, p); last = ""; continue; }
     j.signing = "";
     if (!j.read && p.jd?.length > 300) j.read = p.jd;
     if (mode() === "resume") { await getResume(j, p.jd); await close(j); return finish(j, "resume", `Resume ready: ${j.resume.name}`); }
     if (p.form) {
+      j.reached = true; // you may finish it yourself from here on
       const resume = await getResume(j, j.read || p.jd), left = await fill(j, p, resume);
       if (left.needs.length) throw stopped(`${left.needs.length} left for you: ${left.needs.slice(0, 3).join("; ")}`);
       if (left.extras && !j.extras) { j.extras = true; throw stopped(`The resume box also asks for your ${left.extras}. Add that, or press Continue to go on without it.`); }
@@ -226,7 +242,7 @@ async function go(j, from = "") {
   }
   throw stopped("This application has more pages than expected");
 }
-async function press(j, frame, what) { return (await script({ target: { tabId: j.tab, frameIds: [frame] }, func: (w) => globalThis.__jrPage[w](), args: [what] }))[0]?.result; }
+async function press(j, frame, what) { if (j.over) throw OVER(); return (await script({ target: { tabId: j.tab, frameIds: [frame] }, func: (w) => globalThis.__jrPage[w](), args: [what] }))[0]?.result; }
 async function moved(j, sig, ms = 15000) {
   for (let t = 0; t < ms; t += 500) { await sleep(500); if (j.child || !j.tab) return true; try { if ((await look(j)).sig !== sig) return true; } catch { return true; } }
   return false;
@@ -236,7 +252,12 @@ async function fill(j, p, resume) {
   await inject(j.tab, { frameIds: [p.frame] }, ["lib/match.js", "fill.js"]);
   const opts = { auto: true, country: countryOf(j.locations), places: j.locations, resume };
   const go = async () => (await script({ target: { tabId: j.tab, frameIds: [p.frame] }, func: async (o) => { try { return await globalThis.__jobFormFiller.run(o); } catch (e) { globalThis.__jobFormFiller?.showError(e.message); return { failed: e.message }; } }, args: [opts] }, 280000))[0]?.result;
-  let r = await go();
+  // You may finish the form and submit it yourself while it's still being filled.
+  let busy = true;
+  const watching = (async () => { while (busy) { await sleep(2500); if (busy && (await sentIt(j))) return "sent"; } })();
+  const first = async () => { const r = await Promise.race([go(), watching]); if (r === "sent") throw stopped("You submitted it"); if (j.over) throw OVER(); return r; };
+  let r;
+  try { r = await first(); } finally { busy = false; }
   if (!r || r.failed) throw stopped(`I couldn't fill this page${r?.failed ? ` (${r.failed})` : ""}`);
   if (r.needs.length) { await sleep(800); const again = await go(); if (again && !again.failed) r = { ...again, filled: Math.max(again.filled, r.filled) }; } // some questions only appear after others are answered
   const page = { name: r.page, filled: r.filled, total: r.fields, left: r.left, covered: r.covered };
@@ -320,7 +341,7 @@ async function watch() {
       if (!j.tab || !["needs", "ready"].includes(j.state)) continue;
       try {
         const p = await look(j);
-        if (p.done && j.passed) await applied(j);
+        if (p.done && (j.passed || j.reached)) await applied(j);
         else if (j.state === "needs" && /human|[Ss]ign in|sign-up/.test(j.note) && !p.wall && !p.password && !p.empty && !p.board && !p.loading) resume(j);
         else if (j.state === "needs" && j.signing === "made" && p.password && !p.login?.signup && !p.loading && p.sig !== j.madeSig) { j.madeSig = p.sig; j.signedOut = false; resume(j); } // your new account is made: sign in with it
         else if (j.state === "needs" && p.form && !p.loading && (p.url !== j.parkUrl || /^I couldn't find/.test(j.note))) resume(j); // you moved it on yourself
@@ -374,8 +395,14 @@ const row = (j, ...acts) => h("li", {}, h("span", {}, h("strong", { textContent:
 const set = async (j, state, note) => { const log = j.state !== "waiting"; j.pick = false; j.state = state; await close(j); await record(j, state, note, log); toast(state === "closed" ? "Marked as expired" : "Skipped"); };
 const skip = (j) => button("Skip", () => set(j, "skipped", ""));
 const expired = (j) => button("Already expired", () => set(j, "closed", "You marked it as expired"));
-const back = (j) => button("Put back", async () => { await record(j, "needs", "Put back in the list", false); Object.assign(j, { state: "waiting", note: "", passed: false, read: "" }); draw(); });
-const sent = (j) => button("I submitted it", async () => { await record(j, "applied", "You marked it as submitted"); });
+const back = (j) => button("Put back", async () => { jobs.set(j.id, j); await record(j, "needs", "Put back in the list", false); Object.assign(j, { state: "waiting", note: "", passed: false, reached: false, read: "" }); draw(); });
+const sent = (j) => button("I applied", async () => {
+  const log = j.state !== "waiting";
+  jobs.set(j.id, j); j.over = true; j.pick = false; j.end?.();
+  chrome.notifications.clear(String(j.id));
+  await record(j, "applied", "You marked it as applied", log);
+  toast("Marked as applied in Job Radar");
+});
 function paste(j) {
   return button("Paste description", (e) => {
     const li = e.target.closest("li"), t = h("textarea", { placeholder: "Paste the job description here", ariaLabel: "Job description" });
@@ -394,17 +421,17 @@ function draw() {
   const by = (...s) => [...jobs.values()].filter((j) => s.includes(j.state));
   const put = (id, list, make, empty = "") => { $("#" + id).replaceChildren(...(list.length ? list.map(make) : empty ? [h("li", { textContent: empty })] : [])); const s = $("#s-" + id); if (s && !empty) s.hidden = !list.length; };
   put("needs", by("needs"), (j) => row(j, ...(j.tab ? [button("Show", () => show(j)), button("Continue", () => resume(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
-  put("ready", by("ready"), (j) => row(j.closedTab ? { ...j, note: "Its tab is closed. Did you submit it?" } : j, ...(j.tab ? [button("Show", () => show(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
+  put("ready", by("ready"), (j) => row(j.closedTab ? { ...j, note: gone(j) } : j, ...(j.tab ? [button("Show", () => show(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
   put("boards", by("board"), (j) => row(j, button("Open", () => openBoard(j), "go"), ...(j.resume ? [] : [paste(j)]), sent(j), skip(j), expired(j)));
   const waiting = inOrder(by("waiting", "working")), found = waiting.filter(matches);
   const item = (j) => h("li", {}, h("label", { className: "pick" }, h("input", { type: "checkbox", checked: !!j.pick, disabled: run.on, onchange: (e) => { j.pick = e.target.checked; draw(); } }), h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
-    h("small", {}, [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : ""].filter(Boolean).join(" · "), " ", link(j)))), ...(j.state === "waiting" ? [h("div", {}, skip(j), expired(j))] : []));
-  const rows = GROUPS.flatMap(([key, name]) => { const of = found.filter((j) => group(j.posted_at) === key); return of.length ? [{ name, count: of.length }, ...of] : []; });
+    h("small", {}, [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : ""].filter(Boolean).join(" · "), " ", link(j)))), h("div", {}, sent(j), ...(j.state === "waiting" ? [skip(j), expired(j)] : j.tab ? [button("Show", () => show(j))] : [])));
+  const rows = [["working", "Working on it now"], ...GROUPS].flatMap(([key, name]) => { const of = found.filter((j) => (j.state === "working" ? "working" : group(j.posted_at)) === key); return of.length ? [{ name, count: of.length }, ...of] : []; });
   put("list", rows, (x) => (x.name ? h("li", { className: "group" }, h("h3", { textContent: x.name }), h("small", { textContent: `${x.count} ${x.count === 1 ? "job" : "jobs"}` })) : item(x)),
     waiting.length ? `None of the ${waiting.length} jobs match. Change the search or the posted date.` : "Nothing here. New jobs arrive from Job Radar.");
-  put("done", by("applied", "resume", "skipped"), (j) => row({ ...j, note: `${{ applied: "Applied", resume: "", skipped: "Skipped" }[j.state]}${j.note ? ` ${j.note}` : ""}` }, ...(j.state === "skipped" ? [back(j)] : [])));
-  const gone = [...by("closed", "error"), ...report.filter((r) => ["closed", "error"].includes(r.state) && !by("closed", "error").some((j) => j.id === r.id))];
-  put("closed", gone, (j) => row({ ...j, note: `${j.state === "closed" ? "Closed" : "Not working"}${j.note ? `: ${j.note}` : ""}` }, ...(j.state === "closed" && jobs.get(j.id) === j ? [back(j)] : [])), "None.");
+  put("done", by("applied", "resume", "skipped"), (j) => row({ ...j, note: `${{ applied: "Applied", resume: "", skipped: "Skipped" }[j.state]}${j.note ? ` ${j.note}` : ""}` }, ...(j.state === "skipped" ? [sent(j), back(j)] : j.state === "resume" ? [sent(j)] : [])));
+  const gone = [...by("closed", "error"), ...report.filter((r) => ["closed", "error"].includes(r.state) && !["applied", "closed", "error"].includes(jobs.get(r.id)?.state))];
+  put("closed", gone, (j) => row({ ...j, note: `${j.state === "closed" ? "Closed" : "Not working"}${j.note ? `: ${j.note}` : ""}` }, ...(jobs.has(j.id) && jobs.get(j.id) !== j ? [] : [sent(j), back(j)])), "None.");
   const n = waiting.filter((j) => j.pick).length, unseen = waiting.filter((j) => j.pick && !matches(j)).length;
   $("#count").textContent = `${n} selected of ${waiting.length}${unseen ? ` (${unseen} not shown)` : ""}`;
   $("#start").disabled = run.on || !n; $("#start").textContent = n ? `Start ${n} ${n === 1 ? "job" : "jobs"}` : "Start";
@@ -419,7 +446,7 @@ function draw() {
   $("#notice").textContent = mode() === "fill" ? "Your resume and details are put into each employer's form. Some sites save them as they're filled in, before you submit." : "Opens each job, reads the description, builds the resume and adds it to this extension. No form is filled.";
 }
 async function openBoard(j) { await open(j, j.url); chrome.windows.update(windowId, { focused: true }).catch(() => {}); }
-function reopen(j) { j.closedTab = false; j.passed = false; j.state = "needs"; j.busy = true; j.mine = true; inLane(() => guarded(j, async () => { await open(j, j.url); await go(j); })).finally(() => { j.busy = false; j.mine = false; draw(); }); }
+function reopen(j) { j.closedTab = false; j.passed = j.reached = false; j.state = "needs"; j.busy = true; j.mine = true; inLane(() => guarded(j, async () => { await open(j, j.url); await go(j); })).finally(() => { j.busy = false; j.mine = false; draw(); }); }
 
 // ---------- what happened ----------
 const STATE = { applied: "Applied", ready: "Filled, waiting for you to submit", needs: "Needs you", closed: "Closed", error: "Didn't work", skipped: "Skipped", board: "Yours to open" };
