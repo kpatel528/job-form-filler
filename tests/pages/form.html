@@ -1,0 +1,26 @@
+<!doctype html><title>Data Intern at Affirm Test</title><style>label,fieldset,div{display:block;margin:6px}.trap{position:absolute;width:0;height:0;overflow:hidden;display:none}</style>
+<h1>Practice form</h1><form id="f">
+<label>First name * <input name="fn" required></label><label>Last name * <input name="ln" required></label>
+<label class="trap">Email <input name="trap_email"></label>
+<label>Password * <input type="password" name="pw"></label><label>Social Insurance Number <input name="sin"></label>
+<label>Country <select name="country"><option value="">Select...</option><option>Canada</option><option>United States</option></select></label>
+<label>Preferred start date <input type="date" name="sd"></label>
+<label>Already typed email <input name="email" value="mine@example.com"></label>
+<fieldset><legend>Are you legally entitled to work in Canada? *</legend><label><input type="radio" name="w" value="1">Yes</label><label><input type="radio" name="w" value="0">No</label></fieldset>
+<fieldset><legend>Have you ever worked with Python?</legend><label><input type="radio" name="py" value="1">Yes</label><label><input type="radio" name="py" value="0">No</label></fieldset>
+<label>How many years of SQL experience do you have? * <input name="sql" required></label>
+<label>Why do you want to work here? * <textarea name="why" required></textarea></label>
+<div role="group" aria-labelledby="rl"><div id="rl">Resume/CV *</div><input type="file" name="resume"></div>
+<div role="group" aria-labelledby="cl"><div id="cl">Cover letter</div><input type="file" name="cover_letter"></div>
+<label><input type="checkbox" name="agree" required>I agree to the terms and conditions *</label>
+<button>Submit</button></form><x-field></x-field>
+<h2>Work Experience 1</h2><div id="wd">
+<div><label for="jt">Job Title*</label><input id="jt" aria-required="true"></div><div><label for="co">Company*</label><input id="co"></div>
+<div><label><input type="checkbox" id="cur">I currently work here</label></div>
+<div><label for="fr">From*</label><input id="fr" placeholder="MM/YYYY"></div><div><label for="to">To*</label><input id="to" placeholder="MM/YYYY"></div>
+<h2>Education 1</h2><div><label for="sc">School or University*</label><input id="sc"></div>
+<div><label for="dg">Degree*</label><button type="button" id="dg" aria-haspopup="listbox">Select One</button></div><div><label for="gy">To (Actual or Expected)</label><input id="gy" placeholder="YYYY"></div>
+</div><iframe src="http://127.0.0.1:8771/frame.html" width=600 height=300></iframe>
+<script>window.submits=0;f.onsubmit=e=>{e.preventDefault();submits++};
+customElements.define("x-field",class extends HTMLElement{connectedCallback(){this.attachShadow({mode:"open"}).innerHTML='<label for="ph">Phone number</label><input id="ph" type="tel">'}});
+dg.onclick=()=>{if(document.querySelector("#lb"))return;const l=document.createElement("ul");l.id="lb";l.setAttribute("role","listbox");dg.setAttribute("aria-controls","lb");for(const t of ["Select One","Associate's Degree","Bachelor's Degree","Master's Degree"]){const o=document.createElement("li");o.setAttribute("role","option");o.textContent=t;o.onclick=()=>{dg.textContent=t;l.remove()};l.append(o)}document.body.append(l)};</script>

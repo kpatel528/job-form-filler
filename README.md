@@ -1,0 +1,64 @@
+# Job Form Filler
+
+A browser extension that works through your Job Radar list: it opens each job, gets a resume built for it, fills the form and goes from page to page. You press Submit. It works in Opera GX, Chrome, Edge and Brave (not Safari).
+
+## Install
+
+1. Open `opera://extensions` (or `chrome://extensions`).
+2. Turn on **Developer mode**.
+3. Press **Load unpacked** and choose this `form-filler` folder. Keep the folder where it is, because the browser reads it from there.
+4. The **My details** page opens. Add your resume, check what it read, then fill in what a resume doesn't say: phone, address, right to work, start date.
+
+## Use
+
+1. Open the application form and click the extension's icon (or press Alt+Shift+F).
+2. Green boxes are filled. Orange boxes need you. The panel lists them; click one to jump to it.
+3. Press **Attach this resume** if you want the file added.
+4. After answering the orange ones, press **Remember my answers** to reuse them on later forms.
+5. Check everything and submit it yourself. On forms with several pages, click the icon on each page.
+
+## Apply queue
+
+1. In your [Job Radar](https://github.com/kpatel528/job-radar-app), open **Settings, Extension** and make a key. On this extension's **My details** page, enter your Job Radar's address and the key under **Job Radar** and press **Connect**. The browser asks for permission to reach that address.
+2. Answer the questions on **My details**. Every blank one is a question a form will stop at.
+3. Right-click the extension's icon and choose **Open the apply queue**. Tick some jobs and press **Start**. The browser asks once for permission to open employers' sites.
+4. Keep that tab open. You hear a sound and get a notification when a form needs you or is ready to submit. **Test the sound** shows you which. On a Mac, notifications must be allowed for your browser in System Settings.
+5. Closed and broken links are listed at the bottom of the page and in Job Radar's Discord message.
+
+**Only build the resumes** opens each job, reads the description and adds the resume to this extension, without touching a form.
+
+Links on LinkedIn, Indeed, Jobright, csjobs.ca and other job boards are not clicked for you. Press **Open**, then the site's own Apply button, and the run takes over on the employer's page.
+
+The job sheets sync at 12:03 and 18:00 while the browser is open. Job Radar's own hourly timer covers the rest.
+
+**Skip** takes a job off your list. **Already expired** does the same and marks it "maybe closed" in Job Radar. **Put back** undoes either until you reload the page.
+
+## The Review page
+
+On an application's last page, the run (or the icon) reads the page back and compares it with your details: name, email, phone, schools, employers, yes/no answers and which resume is attached. It lists what differs, what has no answer and what it couldn't find. It changes nothing, and it can't check everything, so read the page too.
+
+## Signing in
+
+Save one email and password on **My details**, under **Job site sign-in**. On Workday, iCIMS, Taleo, SuccessFactors and BrassRing, an apply run signs in with it, at most twice per site. If that fails it fills in the sign-up form and rings: read the terms, tick the box and press Create Account yourself, and it goes on from there. On a sign-in page you opened yourself, the icon fills the boxes and you press the button. It has been tested on a copy of Workday's pages.
+
+## When something isn't filled
+
+The apply queue page lists **What happened on each form**: how much was filled on each page, and which questions were left and why. **Copy the report** copies it, with the questions only and none of your answers.
+
+## What it won't do
+
+- Submit. It presses Next only in an apply run.
+- Press Create Account, accept terms or get past a "prove you're human" check. It stops, rings and goes on once you're through.
+- Type your saved password into any site outside the list above.
+- Tick "I agree" boxes, sign, or fill passwords, SIN, passport number or date of birth.
+- Guess. If a question isn't clear, or two options could fit, it leaves it for you.
+- Remember answers about work rights, past employment or "why this company".
+- Run on LinkedIn, Indeed, Jobright or csjobs.ca, whose rules forbid automation.
+
+## Your data
+
+Details, resumes, remembered answers and the job-site password are stored unencrypted in this browser profile, on this computer. The code that works inside a job site can't read that storage: it gets your details and resumes, never the Job Radar key or the password. It talks to your own Job Radar only: job links, descriptions, resumes and what happened to each job. Your answers are never sent there. The job site receives what is put in its form, and some sites (Ashby is one) save each answer as it is typed, before you submit.
+
+## For developers
+
+`lib/resume.js` reads the resume, `lib/match.js` decides what a question means, `fill.js` works on the page, `lib/page.js` finds Apply and Next, `lib/signin.js` fills sign-in pages, `lib/guard.js` decides who may ask the background part for what, and `queue.js` runs the queue. There is no build step and nothing to install. Run the tests with `node --test tests/*.mjs`. `node tools/package.mjs` makes the zip a browser store takes. PDF reading uses Mozilla's pdf.js 6.5.438, legacy build (Apache 2.0, in `vendor/`).

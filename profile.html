@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>My details · Job Form Filler</title><link rel="stylesheet" href="profile.css"></head>
+<body><main>
+<h1>My details</h1>
+<p>Forms are filled only from what's on this page. Anything blank is left for you to answer. It stays in this browser on this computer, apart from what goes into the forms.</p>
+
+<p id="progress" role="status"></p>
+
+<section id="s-radar"><h2>Job Radar</h2>
+<p>Connects this extension to your job list and Resume Studio. In Job Radar, open Settings, Extension, and make a key.</p>
+<div class="grid"><label>Job Radar address<input id="r-url" type="url" placeholder="https://your-job-radar.vercel.app"></label><label>Extension key<input id="r-key" type="password" autocomplete="off" placeholder="jrx_…"></label></div>
+<div class="bar"><button type="button" id="r-save" class="go">Connect</button><button type="button" id="r-off">Disconnect</button><button type="button" id="r-queue">Open the apply queue</button></div>
+<p id="r-status" role="status"></p></section>
+
+<section id="s-login"><h2>Job site sign-in</h2>
+<p>For application systems that need an account: Workday, iCIMS, Taleo, SuccessFactors and BrassRing. An apply run signs in with this. If that fails, it fills in the sign-up form, then rings: you tick the terms and press Create Account. It's never typed into any other site.</p>
+<p>It's kept unencrypted in this browser on this computer, so use a password you don't use for email, banking or anything else.</p>
+<div class="grid"><label>Email<input id="l-email" type="email" autocomplete="off"></label><label>Password<input id="l-pass" type="password" autocomplete="new-password"></label></div>
+<div class="bar"><button type="button" id="l-save" class="go">Save sign-in</button><button type="button" id="l-off">Forget it</button></div>
+<p id="l-status" role="status"></p></section>
+
+<section id="s-resume"><h2>Resume</h2>
+<p>Add your resume as a PDF or Word file. You can add several versions and pick one on each form.</p>
+<label class="file">Add a resume <input type="file" id="file" accept=".pdf,.docx"></label>
+<ul id="resumes" class="rows"></ul><p id="read" role="status"></p>
+<h3>Built by Job Radar</h3><p id="built-n" role="status"></p><ul id="built" class="rows"></ul></section>
+
+<section><h2>About you</h2><div class="grid" id="basics"></div></section>
+<section><h2>Education</h2><div id="education"></div><button type="button" data-add="education">Add a school</button></section>
+<section><h2>Experience</h2><p>Only entries marked as a job are used where a form asks for employment.</p><div id="experience"></div><button type="button" data-add="experience">Add an entry</button></section>
+
+<section><h2>Right to work</h2><p>Answer carefully, because employers rely on this. Leave a line unset if you're unsure, and the form will leave it for you.</p>
+<table><thead><tr><th scope="col">Country</th><th scope="col">Legally allowed to work there now?</th><th scope="col">Need sponsorship, now or later?</th></tr></thead><tbody id="work"></tbody></table>
+<div class="grid" id="status"></div></section>
+
+<section><h2>Common questions</h2><p>These come up again and again on real application forms. Every one you answer here is one the form won't stop for.</p><div class="grid" id="common"></div></section>
+<section><h2>School questions</h2><div class="grid" id="school"></div></section>
+<section><h2>Working arrangements</h2><div class="grid" id="arrange"></div></section>
+<section><h2>Background and conflicts</h2><p>Employers rely on these, so answer them exactly.</p><div class="grid" id="legal"></div></section>
+<section><h2>Personal questions</h2><p>These are usually voluntary. Leave them blank to answer each time yourself, or enter "Prefer not to say".</p><div class="grid" id="personal"></div></section>
+<section><h2>Remembered answers</h2><p>Added when you press "Remember my answers" on a form. You can also add one here, with the question worded as the form words it.</p>
+<div class="grid"><label>Question<input id="q-new"></label><label>Your answer<input id="a-new"></label></div><div class="bar"><button type="button" id="qa-add">Add this answer</button></div><ul id="saved" class="rows"></ul></section>
+<section><h2>Delete my data</h2><p>Removes your details, sign-in, resumes and remembered answers from this browser.</p><button type="button" id="wipe" class="danger">Delete everything</button></section>
+</main><div id="toast" role="status"></div>
+<datalist id="hear-list"><option value="Company career website"><option value="Job board"><option value="LinkedIn"><option value="Indeed"><option value="University or college"></datalist>
+<datalist id="level-list"><option value="None"><option value="Basic"><option value="Intermediate"><option value="Advanced"><option value="Fluent"></datalist>
+<datalist id="lang-list"><option value="English"><option value="French"></datalist>
+<datalist id="year-list"><option value="1st year"><option value="2nd year"><option value="3rd year"><option value="4th year"><option value="5th year"></datalist>
+<datalist id="zone-list"><option value="Eastern"><option value="Central"><option value="Mountain"><option value="Pacific"><option value="Atlantic"></datalist>
+<datalist id="decline"><option value="Prefer not to say"></datalist>
+<script src="lib/match.js"></script><script type="module" src="profile.js"></script></body></html>

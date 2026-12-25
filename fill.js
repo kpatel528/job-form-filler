@@ -1,0 +1,654 @@
+// Finds the fields on this page, fills the ones it is sure about, checks each one took, and lists the rest. It never presses Submit or Next.
+// In an apply run (queue.js) it also attaches the resume built for that job, and reports what is left.
+globalThis.__jobFormFiller ??= (() => {
+  const M = globalThis.__jffMatch, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // A covered window's timers are slowed to one a second. The queue page keeps proper time, so ask it, and give the page itself longer too.
+  const sleep = (ms) => (document.hidden && auto ? Promise.race([wait(ms), chrome.runtime.sendMessage({ type: "sleep", ms }).then((r) => (r === "awake" ? 0 : new Promise(() => {})), () => new Promise(() => {}))]) : wait(ms));
+  const slack = () => (document.hidden ? 3 : 1);
+  let fields = [], panel, profile, resumes, saved, listError = "", auto = null, checked = null;
+
+  // ---------- reading the page ----------
+  function* walk(root) {
+    for (const el of root.querySelectorAll("*")) { yield el; if (el.shadowRoot && el !== panel) yield* walk(el.shadowRoot); }
+  }
+  const visible = (el) => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none"; };
+  const shown = (el) => visible(el) || [...(el.labels || [])].some(visible) || (el.parentElement && ["radio", "checkbox"].includes(typeOf(el)) && visible(el.parentElement));
+  const text = (el) => {
+    if (!el) return "";
+    const c = el.cloneNode(true);
+    c.querySelectorAll("script,style,svg,select,option,textarea,button,[aria-hidden=true],[role=alert],[role=log],[role=listbox],[class*=error],[class*=dropdown-],[class*=visually-hidden]").forEach((x) => x.remove());
+    return c.textContent.replace(/[\s\u00a0]+/g, " ").trim();
+  };
+  const byIds = (el, attr) => (el.getAttribute(attr) || "").split(/\s+/).filter(Boolean).map((id) => text(el.getRootNode().getElementById?.(id))).filter(Boolean).join(" ");
+  const typeOf = (el) => (typeof el.type === "string" ? el.type.toLowerCase() : ""); // a <form> holding a box named "type" returns that box
+  const CONTROL = "input:not([type=hidden]),select,textarea,[role=combobox],button[aria-haspopup=listbox]";
+
+  // The words nearest above a control that belong to it and to no other control.
+  function nearbyText(els, optionTexts = []) {
+    let box = els[0];
+    while (box && !els.every((e) => box.contains(e))) box = box.parentElement;
+    for (let i = 0; i < 6 && box; i++, box = box.parentElement) {
+      const others = [...box.querySelectorAll(CONTROL)].filter((c) => !els.includes(c) && !els.some((e) => e.contains(c) || c.contains(e)) && c.getAttribute("aria-hidden") !== "true" && c.tabIndex !== -1 && (shown(c) || typeOf(c) === "file"));
+      if (others.length) return "";
+      const lead = box.querySelector("legend,label:not(:has(input)),[class*=label],[class*=question],h3,h4");
+      let t = lead && !optionTexts.includes(text(lead)) ? text(lead) : "";
+      if (!t) { t = text(box); for (const o of optionTexts) if (o) t = t.replace(o, " "); t = t.replace(/\s+/g, " ").trim(); }
+      if (t.length > 1) return t.slice(0, 400);
+    }
+    return "";
+  }
+  const optionLabel = (el) => text(el.labels?.[0]) || text(el.closest("label")) || byIds(el, "aria-labelledby") || el.getAttribute("aria-label") || el.value || "";
+  const labelOf = (el) => {
+    const raw = ownLabel(el), own = tidy(raw), star = /required/i.test(raw) && !/[*✱]/.test(own) ? " *" : "";
+    if (own && !EMPTY.test(own)) return own;
+    const near = nearbyText([el]);
+    return (near && !EMPTY.test(near) ? near : above(el)) + star || el.placeholder || "";
+  };
+  const EMPTY = /^\W*((select|choose)( one| an option)?|search|attach)?\W*(required)?\W*$/i; // words that name the box, not the question
+  // The text right above a box, however the page is built. Stops at the box before it, so it can't take another question's words.
+  function above(el) {
+    for (let x = el, i = 0; x && x !== document.body && i < 10; x = x.parentElement, i++) {
+      for (let s = x.previousElementSibling; s; s = s.previousElementSibling) {
+        if ([s, ...s.querySelectorAll(CONTROL)].some((c) => c.matches(CONTROL) && shown(c))) return "";
+        const t = (s.innerText || "").replace(/[\s\u00a0]+/g, " ").trim();
+        if (s.matches("h1,h2") || /indicates a required field/i.test(t)) return "";
+        if (t.length > 2 && !EMPTY.test(t)) return t.slice(-700);
+      }
+    }
+    return "";
+  }
+  // Workday's list buttons read out as "Question Select One Required".
+  const tidy = (s) => s.replace(/(^|\s+)select one( required)?\s*$/i, (m) => (/required/i.test(m) ? " *" : "")).trim();
+  const ownLabel = (el) => {
+    return [...(el.labels || [])].map(text).filter(Boolean).join(" ") || byIds(el, "aria-labelledby") || el.getAttribute("aria-label") || "";
+  };
+  const needed = (els, label) => /[*✱]/.test(label) || els.some((e) => e.required || e.getAttribute("aria-required") === "true" || e.closest("[aria-required=true]") || [...(e.labels || [])].some((l) => /[*✱]/.test(l.textContent) || /required/i.test(l.className)))
+    || !!els[0].closest("[class*=field],[class*=Field],fieldset,li")?.querySelector("[class*=required]:not(input),abbr[title=required]");
+
+  // ---------- Workday's own controls ----------
+  // A search box that opens a list, sometimes with lists inside it. What was chosen is shown as a tag beside the box, never in it.
+  const PROMPT = "input[data-uxi-widget-type=selectinput],input[data-automation-id=searchBox],input[data-automation-id=monikerSearchBox],[data-automation-id=multiSelectContainer] input,[data-automation-id=multiselectInputContainer] input";
+  const fieldBox = (el) => el.closest("[data-automation-id^=formField]") || el.closest("[data-automation-id=multiSelectContainer]") || el.parentElement;
+  const pills = (el) => { const b = fieldBox(el), l = [...b.querySelectorAll("[data-automation-id=selectedItem]")]; return (l.length ? l : [...b.querySelectorAll("[data-automation-id=selectedItemList] li")]).map((x) => x.textContent.replace(/\s+/g, " ").trim()).filter(Boolean); };
+  const DATE = "input[data-automation-id^=dateSection]";
+  // Which part of the form a box is in, when the page says so.
+  function partOf(el) {
+    for (let x = el, i = 0; x && i < 14; x = x.parentElement, i++) {
+      const s = `${x.id} ${x.getAttribute("data-fkit-id") || ""} ${x.getAttribute("data-automation-id") || ""} ${x.getAttribute("role") === "group" ? x.getAttribute("aria-labelledby") || "" : ""}`;
+      if (/work-?experience/i.test(s)) return "job";
+      if (/education/i.test(s)) return "edu";
+    }
+    return null;
+  }
+
+  function entryOf(el) {
+    for (let x = el, i = 0; x && i < 14; x = x.parentElement, i++) {
+      const m = `${x.id} ${x.getAttribute("data-fkit-id") || ""} ${x.getAttribute("data-automation-id") || ""} ${x.getAttribute("aria-labelledby") || ""}`.match(/(?:work-?experience|education)-(\d+)/i);
+      if (m) return m[1];
+    }
+    return "";
+  }
+
+  function scan() {
+    const out = [], done = new Set();
+    // One odd element must never stop the rest of the form.
+    for (const el of walk(document)) try { consider(el, out, done); } catch (e) { console.warn("Job Form Filler: skipped an element", e); }
+    for (const f of out) f.required = needed(f.els, f.label);
+    return out;
+  }
+  // Some upload boxes are only named on their button: "Upload resume".
+  function fileButton(el) {
+    for (let x = el.parentElement, i = 0; x && i < 5 && x.querySelectorAll("input[type=file]").length === 1; x = x.parentElement, i++) {
+      const b = [...x.querySelectorAll("button,[role=button]")].map((y) => y.textContent.trim()).find((s) => /resume|\bcv\b|cover letter|transcript/i.test(s) && !/linked ?in|indeed|google|dropbox|autofill|remove|delete/i.test(s));
+      if (b) return b;
+    }
+    return "";
+  }
+  function consider(el, out, done) {
+    if (done.has(el) || el.disabled || el.readOnly) return;
+    const tag = el.tagName, type = typeOf(el);
+    // A trap for robots that people never see. Filling it would get the application thrown out.
+    if (tag === "INPUT" && (/beecatcher|honeypot/i.test(`${el.getAttribute("data-automation-id")} ${el.name} ${el.id}`) || /robots only|leave (this )?(field )?(blank|empty)/i.test(ownLabel(el)))) return;
+    if (tag === "INPUT" && el.matches(DATE)) {
+      const box = el.closest("[data-automation-id=dateInputWrapper]") || fieldBox(el), parts = {};
+      for (const x of box.querySelectorAll(DATE)) { done.add(x); parts[x.getAttribute("data-automation-id").match(/dateSection(Day|Month|Year)/)?.[1].toLowerCase()] = x; }
+      if (!visible(box)) return;
+      const b = fieldBox(el), l = b.querySelector("legend,label");
+      out.push({ kind: "date", el, els: Object.values(parts), parts, label: text(l) || nearbyText(Object.values(parts)) });
+      return;
+    }
+    if (tag === "INPUT" && type !== "hidden" && el.matches(PROMPT)) {
+      fieldBox(el).querySelectorAll("input").forEach((x) => done.add(x));
+      if (visible(fieldBox(el))) out.push({ kind: "prompt", el, els: [el], label: text(fieldBox(el).querySelector("label,legend")) || labelOf(el) });
+      return;
+    }
+    // Yes/No drawn as two buttons
+    if (el.getAttribute("role") === "group" || el.getAttribute("role") === "radiogroup") {
+      const btns = [...el.querySelectorAll("button[aria-pressed],button[data-option],button[role=radio]")];
+      if (btns.length >= 2 && visible(btns[0])) {
+        el.querySelectorAll("input,button").forEach((x) => done.add(x));
+        const opts = btns.map((b) => b.textContent.trim());
+        out.push({ kind: "buttons", el, els: btns, opts, label: byIds(el, "aria-labelledby") || nearbyText([el], opts) });
+      }
+      return;
+    }
+    if (tag === "INPUT" && (type === "radio" || type === "checkbox")) {
+      if (!shown(el)) return;
+      const scope = el.closest("fieldset,[role=radiogroup],[role=group],ul") || el.form || document;
+      const same = [...(el.name ? el.getRootNode().querySelectorAll(`input[type=${type}][name="${CSS.escape(el.name)}"]`) : [])];
+      let els = same.length > 1 ? same : scope !== el.form && scope !== document ? [...scope.querySelectorAll(`input[type=${type}]`)] : [el];
+      els = els.filter((x) => !done.has(x));
+      els.forEach((x) => done.add(x));
+      const opts = els.map(optionLabel), group = el.closest("[role=radiogroup],[role=group],fieldset");
+      const single = els.length === 1 && type === "checkbox";
+      const legend = group && els.every((x) => group.contains(x)) ? byIds(group, "aria-labelledby") || text(group.querySelector("legend")) : "";
+      out.push({ kind: single ? "tick" : type, el, els, opts, label: single ? optionLabel(el) || nearbyText([el]) : legend || nearbyText(els, opts) });
+      return;
+    }
+    if (type === "file") { out.push({ kind: "file", el, els: [el], label: [nearbyText([el]), fileButton(el), byIds(el.closest("[role=group]") || el, "aria-labelledby"), text(el.labels?.[0]), el.name, el.id].join(" ") }); return; }
+    const combo = el.getAttribute("role") === "combobox" || (tag === "BUTTON" && el.getAttribute("aria-haspopup") === "listbox");
+    const plain = tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" && !["hidden", "submit", "button", "image", "reset", "range", "color", "search"].includes(type)) || (tag === "INPUT" && combo);
+    if ((!combo && !plain) || !visible(el) || el.getAttribute("aria-hidden") === "true" || (el.tabIndex === -1 && !combo) || /captcha/i.test(`${el.name} ${el.id}`)) return;
+    if (/iti__search|filter/.test(`${el.id} ${el.className}`)) return;
+    out.push({ kind: combo ? "combo" : tag === "SELECT" ? "select" : "text", el, els: [el], label: labelOf(el) });
+  }
+
+  // ---------- current value ----------
+  const comboBox = (el) => el.closest("[class*=select__control],[class*=control]") || el.parentElement;
+  function current(f) {
+    const { el, els, kind } = f;
+    if (kind === "text") return el.value.trim();
+    if (kind === "prompt") return pills(el).join("; ");
+    if (kind === "date") return els.every((x) => x.value.trim()) ? els.map((x) => x.value.trim()).join("/") : "";
+    if (kind === "select") { const o = el.selectedOptions[0]; return !o || !o.value || /^(select|choose|please|--|-)|^$/i.test(o.text.trim()) ? "" : o.text.trim(); }
+    if (kind === "radio" || kind === "checkbox") return els.flatMap((x, i) => (x.checked ? [f.opts[i]] : [])).join("; ");
+    if (kind === "tick") return el.checked ? "yes" : "";
+    if (kind === "buttons") return els.flatMap((x, i) => (x.getAttribute("aria-pressed") === "true" || x.getAttribute("aria-checked") === "true" || /_active|selected/.test(x.className) ? [f.opts[i]] : [])).join("; ");
+    if (kind === "combo") {
+      if (el.tagName === "BUTTON") { const t = el.textContent.trim(); return /^(select( one)?|choose.*|please select.*)?$/i.test(t) ? "" : t; }
+      return (comboBox(el)?.querySelector("[class*=single-value],[class*=singleValue],[class*=multi-value__label]")?.textContent || el.value || "").trim();
+    }
+    return "";
+  }
+
+  // ---------- filling ----------
+  const fire = (el, ...types) => types.forEach((t) => el.dispatchEvent(new Event(t, { bubbles: true })));
+  function type(el, value) {
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
+    el.focus();
+    Object.getOwnPropertyDescriptor(proto.prototype, "value").set.call(el, value); // the native setter, so React notices the change
+    fire(el, "input", "change");
+  }
+  const press = (el) => { for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup"]) el.dispatchEvent(new (t.startsWith("p") ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, button: 0 })); el.click(); };
+  const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, code: k, keyCode: { ArrowDown: 40, ArrowUp: 38, Escape: 27, Enter: 13 }[k], bubbles: true, cancelable: true }));
+
+  function listOptions(el) {
+    const id = el.getAttribute("aria-controls") || el.getAttribute("aria-owns"), root = el.getRootNode();
+    const box = (id && root.getElementById?.(id)) || null;
+    return [...(box || root).querySelectorAll("[role=option]")].filter((o) => visible(o) && o.getAttribute("aria-disabled") !== "true");
+  }
+  async function settle(el, ms, before = "") {
+    ms *= slack();
+    let last = "", still = 0;
+    for (let t = 0; t < ms; t += 80) {
+      await sleep(80);
+      const now = listOptions(el).map((o) => o.textContent).join("|");
+      still = now && now === last && now !== before ? still + 1 : 0;
+      last = now;
+      if (still >= 2) break;
+    }
+    return listOptions(el);
+  }
+  async function fillCombo(f, ans, k) {
+    const { el } = f;
+    const pick = async (opts) => {
+      const i = M.choose(opts.map((o) => o.textContent.trim()), ans, k);
+      if (i < 0) return false;
+      const chosen = opts[i].textContent.trim();
+      opts[i].scrollIntoView({ block: "nearest" });
+      press(opts[i]);
+      for (let t = 0; t < 8; t++) { await sleep(80); const c = current(f); if (c.length > 1 && (M.norm(chosen).includes(M.norm(c)) || M.norm(c).startsWith(M.norm(chosen)))) return true; }
+      return false;
+    };
+    el.focus();
+    press(el);
+    let opts = await settle(el, 500);
+    if (!opts.length && el.tagName !== "BUTTON") { key(el, "ArrowDown"); opts = await settle(el, 600); }
+    if (await pick(opts)) return true;
+    const query = ans.city || ans.value;
+    if (el.tagName === "INPUT" && query && !ans.eeo && ans.yesno === undefined) {
+      const before = opts.map((o) => o.textContent).join("|");
+      type(el, query);
+      if (await pick(await settle(el, 3500, before))) return true;
+      type(el, "");
+    }
+    key(el, "Escape");
+    el.blur();
+    return false;
+  }
+
+  // ---------- filling Workday's search lists ----------
+  function promptRows() {
+    const boxes = [...document.querySelectorAll("[data-automation-id=activeListContainer]")].filter(visible), root = boxes.at(-1) || [...document.querySelectorAll("[data-automation-widget=wd-popup]")].filter(visible).at(-1);
+    if (!root) return [];
+    const rows = [...root.querySelectorAll("[data-automation-id=promptOption],[data-automation-id=promptLeafNode]")].filter(visible);
+    const list = rows.length ? rows.filter((x) => !rows.some((y) => y !== x && x.contains(y))) : [...root.querySelectorAll("[role=option]")].filter(visible);
+    return list.filter((x) => x.getAttribute("aria-disabled") !== "true");
+  }
+  const rowName = (o) => (o.getAttribute("data-automation-label") || o.textContent).replace(/\s+/g, " ").trim();
+  const rowKey = () => promptRows().map(rowName).join("|");
+  const noneFound = () => [...document.querySelectorAll("[data-automation-widget=wd-popup],[data-automation-id=activeListContainer]")].some((x) => visible(x) && /^\W*no (items|results|matches|options)/i.test(x.textContent.trim()));
+  // Waits for the list to stop changing, or for a choice to appear beside the box.
+  async function rowsAfter(el, before, count, ms) {
+    ms *= slack();
+    let last = null, still = 0;
+    for (let t = 0; t < ms; t += 100) {
+      await sleep(100);
+      if (pills(el).length > count) return [];
+      const now = rowKey();
+      still = now && now === last && now !== before ? still + 1 : 0;
+      last = now;
+      if (still >= 2 || (t > 600 * slack() && !now && noneFound())) break;
+    }
+    return rowKey() === before ? [] : promptRows();
+  }
+  function closePrompt(el) { key(document.activeElement || el, "Escape"); key(el, "Escape"); el.blur(); for (const t of ["mousedown", "mouseup"]) document.body.dispatchEvent(new MouseEvent(t, { bubbles: true })); }
+  const unpick = async (el, name) => { const p = [...fieldBox(el).querySelectorAll("[data-automation-id=selectedItem],[data-automation-id=selectedItemList] li")].find((x) => x.textContent.replace(/\s+/g, " ").trim() === name); const x = p?.querySelector("[data-automation-id=DELETE_charm],[data-automation-id*=delete i],[role=button],button"); if (x) { press(x); await sleep(300); } };
+  // Chooses one thing. Returns true, or false with the box left as it was.
+  async function pickPrompt(el, ans, k) {
+    const had = pills(el), fresh = () => pills(el).find((x) => !had.includes(x));
+    // Going down through lists inside lists, at most three deep.
+    const down = async (rows, want = ans) => {
+      for (let depth = 0; depth < 3 && rows.length; depth++) {
+        const names = rows.map(rowName), i = M.choose(names, want, k), at = i >= 0 ? i : depth && rows.length === 1 ? 0 : -1;
+        if (at < 0) return false;
+        const before = rowKey(), target = rows[at];
+        target.scrollIntoView({ block: "nearest" });
+        press(target);
+        rows = await rowsAfter(el, before, had.length, 2500);
+        if (fresh()) return true;
+      }
+      return !!fresh();
+    };
+    const query = ans.value;
+    // Short lists such as "How did you hear about us?" are read as they are; long ones are searched.
+    if (k === "hear" || !query) {
+      press(el); el.focus();
+      let rows = await rowsAfter(el, "", had.length, 2500);
+      if (!rows.length) { const icon = fieldBox(el).querySelector("[data-automation-id=promptIcon],[data-automation-id=promptSearchButton]"); if (icon) { press(icon); rows = await rowsAfter(el, "", had.length, 2500); } }
+      return down(rows);
+    }
+    for (const q of M.wordings(query, k)) {
+      press(el);
+      await sleep(150);
+      const before = rowKey();
+      type(el, q);
+      key(el, "Enter");
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+      const rows = await rowsAfter(el, before, had.length, 4500), got = fresh();
+      // A search with one result is chosen by the page itself, so make sure it's the right one.
+      if (got) { if (M.choose([got], { ...ans, value: q }, k) === 0) return true; await unpick(el, got); }
+      else if (await down(rows.length ? rows : promptRows(), { ...ans, value: q })) return true;
+      if (el.isConnected && el.value) type(el, "");
+    }
+    return false;
+  }
+  async function fillPrompt(f, ans, k) {
+    const { el } = f;
+    if (k !== "skills") { const ok = await pickPrompt(el, ans, k); closePrompt(el); return ok || "No option clearly matches your answer"; }
+    const missed = [], until = Date.now() + 75000 * slack(), all = ans.list.slice(0, 15);
+    for (const s of all) { if (Date.now() > until) { missed.push(s); continue; } if (!(await pickPrompt(el, { value: s }, k))) missed.push(s); }
+    closePrompt(el);
+    if (missed.length) f.note = `Not added: ${missed.join(", ")}`;
+    return missed.length < all.length || "None of your skills are in this site's list";
+  }
+
+  // Month, day and year in separate small boxes.
+  async function setPart(el, n) {
+    const right = () => +el.value === n && (!el.hasAttribute("aria-valuenow") || +el.getAttribute("aria-valuenow") === n);
+    press(el);
+    type(el, String(n));
+    await sleep(60);
+    if (!right()) { el.value = String(n - 1); key(el, "ArrowUp"); el.click(); await sleep(80); } // these boxes also count up with the arrow key
+    el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    return +el.value === n;
+  }
+  async function fillDate(f, ans) {
+    const { month, day, year } = f.parts, iso = ans.exact || (/^\d{4}-\d\d-\d\d$/.test(ans.value) ? ans.value : ""), d = iso ? iso.split("-").map(Number) : ans.date ? [+M.ym(ans.date).y, M.ym(ans.date).m] : null;
+    if (!d) return "Needs an exact date";
+    if (month && !d[1]) return "Your details only have the year";
+    if (day && !d[2]) return "Needs an exact date";
+    for (const [el, n] of [[month, d[1]], [day, d[2]], [year, d[0]]]) if (el && !(await setPart(el, n))) return "The form didn't accept the date";
+    return true;
+  }
+
+  // Work Experience and Education start out empty on Workday, with an Add button for each entry.
+  const opened = new WeakSet();
+  async function addEntries() {
+    if (!document.querySelector("[data-automation-id]")) return;
+    for (const [part, title, want, probe] of [["job", /^(work |professional )?experience$|^employment( history)?$/i, (profile.experience || []).filter((e) => e.isJob).length, "jobTitle"], ["edu", /^education$/i, (profile.education || []).length, "school"]]) {
+      const find = () => {
+        for (const b of document.querySelectorAll("button")) {
+          if (!visible(b) || !/^add( another)?$/i.test(b.textContent.trim())) continue;
+          for (let x = b.parentElement, i = 0; x && i < 8; x = x.parentElement, i++) { const h = x.querySelector("h2,h3,h4,legend"); if (h) { if (title.test(text(h).replace(/\s*[*✱]\s*/g, "").trim())) return [b, x]; break; } }
+        }
+        return null;
+      };
+      let hit = find();
+      if (!hit || opened.has(hit[1])) continue;
+      opened.add(hit[1]);
+      const count = () => scan().filter((f) => probe === M.classify(f.label, { id: f.el.id, name: f.el.name })?.key && partOf(f.el) !== (part === "job" ? "edu" : "job")).length;
+      for (let n = count(); n < Math.min(want, 5) && hit; n = count()) {
+        press(hit[0]);
+        for (let t = 0; t < 30 * slack() && count() <= n; t++) await sleep(100);
+        if (count() <= n) break;
+        await sleep(200);
+        hit = find();
+      }
+    }
+  }
+
+  function dateFor(el, ans) {
+    const d = M.ym(ans.date);
+    if (el.type === "month") return d.m ? ans.date : null;
+    if (el.type === "date") return null; // the resume has no day, so don't make one up
+    if (ans.value && /^20\d\d$/.test(ans.value) && ans.value !== ans.date) return ans.value;
+    if (el.type === "number") return /year|yyyy/i.test(`${el.placeholder} ${el.name} ${el.id}`) ? d.y : null;
+    if (/^mm ?\/ ?yyyy$/i.test(el.placeholder)) return d.m ? `${String(d.m).padStart(2, "0")}/${d.y}` : null;
+    if (/^yyyy$/i.test(el.placeholder)) return d.y;
+    return /[dj]{2}/i.test(el.placeholder) ? null : ans.value;
+  }
+
+  const dayFor = (el, [iso, y, m, d]) => {
+    if (el.type === "date") return iso;
+    const p = el.placeholder.toLowerCase();
+    if (/^mm.dd.yyyy/.test(p)) return `${m}/${d}/${y}`;
+    if (/^(dd|jj).mm.(yyyy|aaaa)/.test(p)) return `${d}/${m}/${y}`;
+    return /^yyyy.mm.dd|^$/.test(p) || !/[dmy]{2}/.test(p) ? iso : null;
+  };
+
+  async function fillOne(f, ans, k) {
+    const { el, els, kind } = f;
+    if (kind === "prompt") return ans.yesno === undefined ? fillPrompt(f, ans, k) : "Left for you";
+    if (kind === "date") return fillDate(f, ans);
+    if (kind === "text") {
+      const wantsDay = el.type === "date" || /\b[dj]{2}\b/i.test(el.placeholder);
+      const day = (k === "startDate" || (ans.exact && wantsDay)) && String(ans.exact || ans.value).match(/^(\d{4})-(\d\d)-(\d\d)$/);
+      let v = day ? dayFor(el, day) : ans.date ? dateFor(el, ans) : ans.yesno !== undefined ? (ans.yesno ? "Yes" : "No") : ans.value;
+      if (v === null) return "Needs an exact date";
+      if (k === "salary" && (el.type === "number" || /numeric|numbers? only/i.test(f.label))) v = v.replace(/[^\d.]/g, "");
+      if (el.type === "number" && !/^\d+(\.\d+)?$/.test(v)) return "Needs a number";
+      if (k === "phone" && el.className.includes("iti")) v = v.replace(/^\+?1[\s.-]?(?=\(?\d{3})/, "");
+      if (el.maxLength > 0 && v.length > el.maxLength) return `Your answer is longer than the ${el.maxLength} characters allowed`;
+      type(el, v);
+      await sleep(30);
+      const digits = (s) => s.replace(/\D/g, "");
+      const ok = el.value === v || (k === "phone" && digits(el.value).endsWith(digits(v).slice(-10)));
+      if (!ok) { type(el, ""); return "The form didn't accept your saved answer"; }
+      el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      el.blur();
+      return true;
+    }
+    if (kind === "select") {
+      const i = M.choose([...el.options].map((o) => o.text), ans, k);
+      if (i < 0) return "No option clearly matches your answer";
+      el.value = el.options[i].value;
+      if (el.selectedIndex !== i) el.selectedIndex = i;
+      fire(el, "input", "change");
+      return true;
+    }
+    if (kind === "combo") return (await fillCombo(f, ans, k)) || "No option clearly matches your answer";
+    if (kind === "checkbox" && k === "termLengths") {
+      const want = String(ans.value).match(/\d+/g) || [], hits = f.opts.flatMap((o, i) => (want.includes(o.match(/\d+/)?.[0]) ? [i] : []));
+      for (const i of hits) if (!els[i].checked) { els[i].click(); await sleep(60); }
+      return hits.length ? hits.every((i) => els[i].checked) || "The form didn't accept the click" : "No option clearly matches your answer";
+    }
+    if (kind === "tick") { if (k !== "currentJob" || !ans.yesno) return "Left for you"; el.click(); return el.checked || "The form didn't accept the click"; }
+    const i = M.choose(f.opts, ans, k);
+    if (i < 0) return "No option clearly matches your answer";
+    const target = els[i];
+    target.click();
+    await sleep(80);
+    if (!current(f)) { press(target.closest("[role=radio],[role=checkbox]") || target.closest("label") || target); await sleep(80); }
+    return M.norm(current(f)) === M.norm(f.opts[i]) || "The form didn't accept the click";
+  }
+
+  // ---------- the run ----------
+  async function run(opts) {
+    auto = opts?.auto ? opts : opts === "again" ? auto : null;
+    // The browser keeps the extension's storage away from code running in a page, so the background part hands over just this.
+    const store = await chrome.runtime.sendMessage({ type: "details" });
+    if (!store) throw new Error("The extension was updated. Reload this page and try again.");
+    profile = store.profile || {}; resumes = store.resumes || []; saved = store.saved || [];
+    const mine = new Set(fields.filter((f) => f.state === "filled").map((f) => f.el));
+    fields = scan();
+    checked = null;
+    const usable = fields.filter((f) => f.kind !== "file");
+    if (usable.length < 3 && isReview()) { if (!auto) await listBuilt(); checked = checkReview(); mark(); draw(); return { ...summary(), review: checked }; }
+    // A page with a search box or a newsletter sign-up is not an application form.
+    if (!auto && usable.length + (fields.length - usable.length) * 2 < 3) return 0;
+    let attached = "";
+    await addEntries();
+    fields = scan();
+    if (auto?.resume && fields.some(isResumeField) && !holdsFile()) {
+      attached = attach(auto.resume);
+      await sleep(2500); // several sites read the file and fill in fields from it; wait, then correct and complete them
+      fields = scan();
+    }
+    if (fields.some(isResumeField) && !auto) await listBuilt();
+    // Some forms redraw themselves after an answer, which loses the ones around it, or add a new question. Go over them again.
+    for (let i = 0; ; i++) {
+      const r = await finish(fields.filter((f) => f.kind !== "file"), mine, attached);
+      const redrawn = fields.some((f) => f.kind !== "file" && (!f.el.isConnected || (f.lost && i === 0))) || scan().length > fields.length;
+      if (!redrawn || i === 2) return r;
+      fields.forEach((f) => f.state === "filled" && mine.add(f.el));
+      await sleep(600);
+      fields = scan();
+    }
+  }
+
+  async function finish(usable, mine, attached) {
+    const count = {}, entries = {}, at = [scrollX, scrollY];
+    let section = null;
+    for (const f of usable) {
+      const { el } = f;
+      if (!el.isConnected) continue;
+      const hit = M.classify(f.label, { name: el.name, id: el.id, type: el.type, autocomplete: el.autocomplete });
+      f.key = hit?.key;
+      const part = partOf(el);
+      if (part) section = part;
+      if (part === "job" && ["location", "city"].includes(f.key)) f.key = hit.key = "jobLocation"; // where that job was, not where you live
+      if (["school", "degree", "field"].includes(f.key)) section = "edu";
+      if (["jobTitle", "company"].includes(f.key)) section = "job";
+      const slot = /^(start|end)/.test(f.key || "") ? `${section}-${f.key}` : f.key;
+      let n = hit ? (count[slot] = (count[slot] ?? -1) + 1) : 0;
+      // Each numbered entry on the page is one job or school, whichever of its boxes are showing.
+      const entry = part && entryOf(el);
+      if (entry) { const seen = (entries[part] ??= []); if (!seen.includes(entry)) seen.push(entry); n = seen.indexOf(entry); }
+      if (["prompt", "date"].includes(f.kind) ? !visible(fieldBox(el)) : ["text", "select", "combo"].includes(f.kind) && !visible(el)) { f.state = "gone"; continue; } // an earlier answer hid this one
+      f.was = current(f);
+      if (f.was) { f.state = mine.has(el) ? "filled" : "had"; continue; }
+      if (f.key === "secret") { f.state = "needs"; f.why = "Private, so always left for you"; continue; }
+      if (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")) { f.state = f.required || f.key === "promise" ? "needs" : "optional"; f.why = "Yours to read and agree to"; continue; }
+      if (hit?.key === "currentJob" && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
+      const past = M.findSaved(f.label, saved);
+      const ans = past ? { value: past.a } : hit ? M.answer(hit, profile, { n, section, label: f.label, country: auto?.country, places: auto?.places, title: `${document.title} ${location.hostname} ${location.pathname}` }) : { why: "No saved answer for this question" };
+      if (ans.why) { f.state = f.required ? "needs" : "optional"; f.why = ans.why; continue; }
+      let r;
+      try { r = await fillOne(f, ans, past ? null : f.key); } catch (e) { r = "Couldn't fill this one"; console.warn("Job Form Filler:", f.label, e); }
+      if (r === true) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; }
+    }
+    document.activeElement?.blur?.();
+    await sleep(250);
+    // Some forms wipe an answer a moment later, so look again before calling it filled.
+    for (const f of usable) if (f.state === "filled" && f.el.isConnected && !current(f)) { f.lost = true; f.state = f.required ? "needs" : "optional"; f.why = "The form cleared this, so please enter it yourself"; }
+    scrollTo(...at);
+    mark();
+    draw(attached);
+    return summary();
+  }
+
+  const holdsFile = () => scan().some((f) => isResumeField(f) && f.el.files?.length) || (auto?.resume && document.body.innerText.includes(auto.resume.name));
+  // "Resume, Cover Letter and Transcript" in one box: the resume goes in, and you're told about the rest.
+  const extras = () => { const f = fields.find(isResumeField); const m = f && [...new Set((f.label.toLowerCase().match(/cover letter|lettre de motivation|transcript/g) || []))]; const n = f ? Math.max(f.el.files?.length || 0, document.querySelectorAll("[data-automation-id=file-upload-item]").length) : 0; return m?.length && n < 2 ? m.join(" and ") : ""; };
+  const pageName = () => { const step = document.querySelector("[data-automation-id=progressBarActiveStep]"); const t = step ? text(step).replace(/^current step \d+ of \d+/i, "").trim() : [...document.querySelectorAll("h2,h1")].filter(visible).map(text).find(Boolean); return (t || document.title).slice(0, 60); };
+  // A required file box counts as "needs you" until it holds something: a transcript or cover letter is never attached for you.
+  const plain = (f) => (f.label || "Unlabelled field").replace(/\s*[*✱]\s*/g, " ").trim().slice(0, 90);
+  function summary() {
+    const waiting = fields.filter((f) => f.state === "needs" && f.el.isConnected && !(["secret", "promise"].includes(f.key) ? f.kind === "tick" && f.el.checked : current(f)));
+    const files = fields.filter((f) => f.kind === "file" && f.required && f.el.isConnected && !f.el.files?.length && !(isResumeField(f) && holdsFile()));
+    return { fields: fields.length, filled: fields.filter((f) => f.state === "filled").length, needs: [...waiting, ...files].map(plain),
+      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), page: pageName(), covered: document.hidden,
+      // For the record of each form: the questions and why they were left, never an answer.
+      left: [...fields.filter((f) => ["needs", "optional"].includes(f.state) && f.label && f.el.isConnected && !current(f)), ...files].map((f) => ({ q: plain(f), why: f.why || (f.kind === "file" ? "A file only you can add" : ""), must: f.state === "needs" || f.kind === "file" })).concat(fields.filter((f) => f.note).map((f) => ({ q: plain(f), why: f.note }))).slice(0, 40) };
+  }
+
+  function mark() {
+    for (const f of fields) {
+      const box = f.kind === "combo" ? comboBox(f.el) : f.kind === "prompt" || f.kind === "date" ? fieldBox(f.el) : ["radio", "checkbox", "buttons"].includes(f.kind) ? f.el.closest("fieldset,[role=radiogroup],[role=group],ul") || f.el.parentElement : f.el;
+      if (box) box.style.boxShadow = f.state === "filled" ? "0 0 0 2px #2f8f5b" : f.state === "needs" ? "0 0 0 2px #c77700" : "";
+    }
+  }
+
+  // ---------- resume ----------
+  // A box asking for a resume first and other papers after it still takes the resume.
+  const isResumeField = (f) => { if (f.kind !== "file" || /autofill|parse/i.test(f.label)) return false; const cv = f.label.search(/resume|resumé|résumé|\bc\.?v\b|curriculum/i), other = f.label.search(/cover|lettre|transcript/i); return cv >= 0 && (other < 0 || cv < other); };
+  // Everything Resume Studio has built, next to the files kept in this browser. This page's company comes first.
+  async function listBuilt() {
+    const r = await Promise.race([chrome.runtime.sendMessage({ type: "resumes" }).catch((e) => ({ error: e.message })), wait(8000).then(() => ({ error: "Job Radar took too long to answer." }))]);
+    listError = r?.error || "";
+    const kept = resumes.filter((x) => !(r?.value || []).some((y) => x.job && (y.id === x.doc || y.name === x.name))), all = [...kept, ...(r?.value || []).map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, label: [y.company, y.title].filter(Boolean).join(", ") }))];
+    const here = M.norm(`${document.title} ${location.hostname} ${location.pathname}`), fits = (x) => { const c = M.norm(x.company || "").split(/[^a-z0-9]+/)[0]; return c.length > 2 && here.includes(c) ? 0 : 1; };
+    for (const x of all) x.here = fits(x) === 0;
+    resumes = all.map((x, i) => [fits(x), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+  }
+  async function attachPicked(x) {
+    if (!x.data) {
+      const r = await chrome.runtime.sendMessage({ type: "resume", id: x.doc }).catch((e) => ({ error: e.message }));
+      if (!r?.value) return `I couldn't get that resume. ${r?.error || ""}`;
+      x.data = r.value;
+    }
+    return attach(x);
+  }
+  function attach(resume) {
+    const all = scan().filter((f) => f.kind === "file"), f = all.find((x) => x.el.isConnected && isResumeField(x));
+    if (!f) return "I couldn't find the resume box. Please add the file yourself.";
+    const bytes = Uint8Array.from(atob(resume.data), (c) => c.charCodeAt(0)), dt = new DataTransfer();
+    dt.items.add(new File([bytes], resume.name, { type: resume.type }));
+    f.el.files = dt.files;
+    fire(f.el, "input", "change");
+    return f.el.files.length ? `Attached ${resume.name}. Check that the page shows it.` : "The page didn't take the file. Please add it yourself.";
+  }
+
+  // ---------- the review page ----------
+  const REVIEW = /^review( and submit| & submit|( (my|your|the))? (application|information|details|answers))?\W*$/i;
+  function isReview() {
+    const step = document.querySelector("[data-automation-id=progressBarActiveStep]");
+    if (step) return REVIEW.test(text(step).replace(/^current step \d+ of \d+/i, "").trim());
+    return [...document.querySelectorAll("h1,h2,h3")].some((x) => visible(x) && REVIEW.test(text(x)));
+  }
+  // Reads the page back and compares it with your details. It changes nothing. What it can't match is listed as "not found", not as wrong.
+  function checkReview() {
+    const main = [...document.querySelectorAll("[data-automation-id=applyFlowPage],main,[role=main]")].find((x) => (x.innerText || "").length > 150) || document.body;
+    const lines = main.innerText.split(/[\n\t]+/).map((x) => x.replace(/[\s\u00a0]+/g, " ").trim()).filter((x) => x && !/^\*$/.test(x)), all = M.norm(lines.join(" \n ")), digits = all.replace(/\D/g, "");
+    const ok = [], wrong = [], missing = [], b = profile.basics || {}, short = (s) => s.replace(/\s*[*✱]\s*/g, " ").trim().slice(0, 110);
+    const has = (v) => !!v && all.includes(M.norm(v)), look = (name, v, found = has(v)) => { if (v) (found ? ok : missing).push(name); };
+    const asks = (x) => /[?*✱]\s*$/.test(x), none = /^(\(?(blank|none|empty)\)?|no (response|answer)( provided)?|not (provided|answered)|-+|—)$/i;
+    for (let i = 0; i < lines.length; i++) {
+      const pair = lines[i].match(/^([^:?]{3,40}):\s+(.+)$/), q = pair ? pair[1] : lines[i], v = pair ? pair[2] : lines[i + 1] || "";
+      const hit = M.classify(q, {});
+      if (asks(q) && (none.test(v) || (asks(v) && !pair))) { wrong.push({ q: short(q), why: "No answer is shown" }); continue; }
+      if (!hit) continue;
+      if (["firstName", "lastName", "email"].includes(hit.key) && b[hit.key] && q.length < 40 && v && !asks(v) && M.norm(v) !== M.norm(b[hit.key]) && !(hit.key === "email" && !v.includes("@"))) { wrong.push({ q: short(q), why: `The page says "${v.slice(0, 60)}". My details says "${b[hit.key]}"` }); continue; }
+      const said = v.match(/^(yes|no|oui|non)\b/i)?.[0];
+      if (!said) continue;
+      const past = M.findSaved(q, saved), ans = past ? { yesno: /^(yes|oui)\b/i.test(past.a) ? true : /^(no|non)\b/i.test(past.a) ? false : undefined } : M.answer(hit, profile, { label: q, country: auto?.country, places: auto?.places, title: `${document.title} ${location.hostname} ${location.pathname}` });
+      if (ans.yesno === undefined) continue;
+      if (/^(yes|oui)$/i.test(said) === ans.yesno) ok.push(short(q)); else wrong.push({ q: short(q), why: `The page says ${said}. Your saved answer is ${ans.yesno ? "Yes" : "No"}` });
+    }
+    const seen = (label) => wrong.some((w) => M.classify(w.q, {})?.key === label);
+    if (!seen("firstName") && !seen("lastName")) look("Name", [b.firstName, b.lastName].filter(Boolean).join(" "), has(b.firstName) && has(b.lastName));
+    if (!seen("email")) look("Email", b.email);
+    const phone = String(b.phone || "").replace(/\D/g, "").slice(-10);
+    look("Phone", phone, phone.length > 6 && digits.includes(phone));
+    for (const s of (profile.education || []).slice(0, 5)) look(s.school, s.school, M.wordings(s.school || "", "school").some(has));
+    for (const e of (profile.experience || []).filter((x) => x.isJob).slice(0, 5)) look(e.company, e.company);
+    const file = lines.join("\n").match(/[^\n/\\]{1,90}\.(pdf|docx?)\b/i)?.[0].trim();
+    if (auto?.resume) { if (has(auto.resume.name)) ok.push(`Resume: ${auto.resume.name}`); else if (file) wrong.push({ q: "Resume", why: `The page shows ${file}, not ${auto.resume.name}` }); else missing.push(`Resume ${auto.resume.name}`); }
+    else if (file) {
+      const of = resumes.filter((r) => r.company && has(r.name));
+      if (of.length && !of.some((r) => r.here)) wrong.push({ q: "Resume", why: `${of[0].name} was built for ${of[0].company}. Is that the right one?` }); else ok.push(`Resume: ${file}`);
+    } else missing.push("Resume");
+    return { ok: [...new Set(ok)], wrong: wrong.filter((w, i) => wrong.findIndex((x) => x.q === w.q) === i), missing: [...new Set(missing)] };
+  }
+
+  // ---------- remembering what the person typed ----------
+  const learnable = () => fields.filter((f) => (f.state === "needs" || f.state === "optional") && !["tick", "date"].includes(f.kind) && f.key !== "secret" && f.key !== "promise" && f.el.isConnected && M.canRemember(f.label) && current(f));
+  async function remember() {
+    const list = learnable();
+    if (list.length) await chrome.runtime.sendMessage({ type: "remember", answers: list.map((f) => ({ q: f.label.replace(/\s*[*✱]\s*/g, " ").trim(), a: current(f) })) });
+    return list.length;
+  }
+
+  // ---------- the panel ----------
+  const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  const CSS_TEXT = `:host{all:initial}*{box-sizing:border-box;font:14px/1.4 system-ui,sans-serif}
+    section{position:fixed;top:16px;right:16px;width:310px;max-height:calc(100vh - 32px);overflow:auto;background:#fff;color:#1d1d1b;border:1px solid #b9b7b0;border-radius:6px;box-shadow:0 6px 24px #0003;padding:14px;z-index:2147483647}
+    section.framed{position:absolute;max-height:none}
+    header{display:flex;justify-content:space-between;align-items:start;gap:8px}h2{font-weight:650;font-size:16px;margin:0}p{margin:6px 0}
+    h3{font-weight:650;margin:14px 0 4px}ul{list-style:none;margin:0;padding:0}li button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid #e4e2dc;padding:7px 2px;cursor:pointer;color:inherit}
+    .it{border-top:1px solid #e4e2dc;padding:7px 2px;overflow-wrap:anywhere}li button:hover{background:#f5f3ee}small{display:block;color:#66645e;font-size:12px}.b{border:1px solid #8b8981;background:#fff;color:inherit;border-radius:4px;padding:6px 10px;cursor:pointer}.go{background:#1f6b45;color:#fff;border-color:#1f6b45}.x{border:0;background:none;font-size:18px;line-height:1;cursor:pointer;color:inherit}
+    select{width:100%;padding:5px;margin-bottom:6px;background:#fff;color:inherit;border:1px solid #8b8981;border-radius:4px}.row{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}button:focus-visible,select:focus-visible{outline:2px solid #1d5fbf;outline-offset:1px}`;
+  function mount(...kids) {
+    panel?.remove();
+    panel = document.createElement("div");
+    const root = panel.attachShadow({ mode: "closed" }), box = h("section", { className: window === window.top ? "" : "framed" }, ...kids);
+    box.setAttribute("role", "region");
+    box.setAttribute("aria-label", "Job Form Filler");
+    root.append(h("style", { textContent: CSS_TEXT }), box);
+    document.documentElement.append(panel);
+  }
+  const head = (title) => h("header", {}, h("h2", { textContent: title }), h("button", { className: "x", textContent: "×", ariaLabel: "Close", onclick: () => { panel.remove(); fields.forEach((f) => (f.state = "")); mark(); } }));
+  const settings = () => h("button", { className: "b", textContent: "My details", onclick: () => chrome.runtime.sendMessage("open-profile") });
+
+  function draw(message = "") {
+    if (checked) return drawReview();
+    const filled = fields.filter((f) => f.state === "filled").length, needs = fields.filter((f) => f.state === "needs"), opt = fields.filter((f) => f.state === "optional" && f.label);
+    const list = (fs) => h("ul", {}, ...fs.map((f) => h("li", {}, h("button", { onclick: () => { f.el.scrollIntoView({ block: "center", behavior: "smooth" }); f.els[0].focus({ preventScroll: true }); } }, (f.label || "Unlabelled field").replace(/\s*[*✱]\s*/g, " ").slice(0, 90), h("small", { textContent: f.why || "" })))));
+    const go = auto && h("button", { className: "b go", textContent: needs.length ? "Save my answers and continue" : "Continue", onclick: async () => { await remember(); chrome.runtime.sendMessage({ type: "continue" }); } });
+    const kids = [head(`Filled ${filled}, ${needs.length} left for you`), h("p", { textContent: "Check everything before you submit. I never submit for you." })];
+    if (auto) kids.push(h("p", { textContent: auto.last ? "This is the last page. Read it through, then press the site's own Submit button." : "Fill in what's listed, then continue. I'll go to the next page." }), ...(auto.last ? [] : [go]));
+    if (needs.length) kids.push(h("h3", { textContent: "Needs you" }), list(needs));
+    const noted = fields.filter((f) => f.note && f.state === "filled").map((f) => ({ ...f, why: f.note }));
+    if (extras()) kids.push(h("p", { textContent: `This box also asks for your ${extras()}. Please add that yourself.` }));
+    if (noted.length) kids.push(h("h3", { textContent: "Partly filled" }), list(noted));
+    if (opt.length) kids.push(h("h3", { textContent: "Optional, left blank" }), list(opt));
+    if (fields.some(isResumeField) && resumes.length) {
+      const sel = h("select", { ariaLabel: "Which resume" }, ...resumes.map((r, i) => h("option", { value: i, textContent: r.label ? `${r.label} (${r.name})` : r.name })));
+      kids.push(h("h3", { textContent: "Resume" }), sel, h("button", { className: "b", textContent: "Attach this resume", onclick: async () => draw(await attachPicked(resumes[sel.value])) }), h("small", { textContent: `This may send the file to ${location.hostname} straight away.${listError ? ` The list from Job Radar is missing: ${listError}` : ""}` }));
+    }
+    const status = h("p", { textContent: message });
+    status.setAttribute("role", "status");
+    kids.push(h("div", { className: "row" },
+      h("button", { className: "b", textContent: "Remember my answers", title: "Saves what you typed into the questions I couldn't answer", onclick: async () => { const n = await remember(); draw(n ? `Saved ${n} answer${n > 1 ? "s" : ""} for next time.` : "Nothing new to save. Answer a question above first."); } }),
+      h("button", { className: "b", textContent: "Fill again", onclick: () => run("again") }), settings()), status);
+    mount(...kids);
+  }
+  function drawReview() {
+    const { ok, wrong, missing } = checked, left = fields.filter((f) => f.kind !== "file" && f.required && f.el.isConnected && !current(f));
+    const list = (xs) => h("ul", {}, ...xs.map((x) => h("li", {}, h("div", { className: "it" }, x.q || x, x.why ? h("small", { textContent: x.why }) : ""))));
+    const n = wrong.length + left.length, kids = [head(n ? `${n} to check before you submit` : ok.length ? "Nothing looks wrong" : "Please check this page yourself")];
+    kids.push(h("p", { textContent: ok.length ? "I compared this page with your details. Read it through too, then press the site's own Submit button." : "I couldn't match anything here with your details. Read it through, then press the site's own Submit button." }));
+    if (n) kids.push(h("h3", { textContent: "Check these" }), list([...wrong, ...left.map((f) => ({ q: plain(f), why: "Yours to fill in on this page" }))]));
+    if (missing.length) kids.push(h("h3", { textContent: "Not found on this page" }), h("small", { textContent: "Some sites don't show everything here." }), list(missing));
+    if (ok.length) kids.push(h("h3", { textContent: "Matches your details" }), list(ok));
+    kids.push(h("div", { className: "row" }, h("button", { className: "b", textContent: "Check again", onclick: () => run("again") }), settings()));
+    mount(...kids);
+  }
+  const showEmpty = () => mount(head("No form found here"), h("p", { textContent: "Open the application form itself, then click the icon again. If the form opens after an Apply button, press that first." }), settings());
+
+  const showError = (why) => mount(head("Something on this page stopped me"), h("p", { textContent: "Nothing was submitted. Please fill this page yourself." }), h("p", { textContent: `What went wrong: ${why}` }), settings());
+  const showNote = (title, message) => mount(head(title), h("p", { textContent: message }), settings());
+  const last = () => { if (auto) { auto.last = true; draw(); } };
+  return { run, isReview, summary, last, showEmpty, showError, showNote };
+})();

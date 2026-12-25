@@ -1,0 +1,101 @@
+// A click on the toolbar icon fills the current page. The only thing that runs by itself is the job sheet sync.
+import { api, radar, toBase64 } from "./lib/radar.js";
+import { canSignIn, isBanned } from "./lib/sites.js";
+import { fromForm, fromUs, mergeAnswers } from "./lib/guard.js";
+const FILES = ["lib/match.js", "fill.js"];
+
+// The Job Radar key and the job-site password live in this storage. Only the extension's own pages may read it: the code that
+// works inside a job site asks for what it needs (see "details" below), so a site that broke into that code finds neither.
+const lock = () => chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+lock();
+
+async function notice(tabId, text) {
+  await chrome.action.setBadgeText({ tabId, text: "–" });
+  await chrome.action.setTitle({ tabId, title: text });
+}
+
+// ---------- sheet sync at the times set in Job Radar (12:03 and 18:00), while the browser is open ----------
+async function plan() {
+  const { times = [], key } = await radar();
+  for (const a of await chrome.alarms.getAll()) if (a.name.startsWith("sheets ")) await chrome.alarms.clear(a.name);
+  if (key) for (const t of times) {
+    const [h, m] = t.split(":").map(Number), at = new Date();
+    at.setHours(h, m, 5, 0);
+    if (at <= new Date()) at.setDate(at.getDate() + 1);
+    await chrome.alarms.create("sheets " + t, { when: +at });
+  }
+}
+async function sync() {
+  try {
+    const r = await api("sync-sheets", {});
+    if (r.ran) await chrome.storage.local.set({ lastSync: { at: Date.now(), new: r.new, status: r.status } });
+  } catch (e) {
+    // Job Radar's own hourly timer picks up a sync that fails here.
+    await chrome.storage.local.set({ lastSync: { at: Date.now(), error: e.message } });
+  }
+}
+chrome.alarms.onAlarm.addListener(async (a) => { if (a.name.startsWith("sheets ")) { await plan(); await sync(); } });
+chrome.runtime.onStartup.addListener(async () => { await plan(); if ((await radar()).key) await sync(); }); // catches a time missed while the browser was closed
+chrome.storage.onChanged.addListener((c) => { if (c.radar) plan(); });
+
+// ---------- pages ----------
+async function openQueue() {
+  const url = chrome.runtime.getURL("queue.html"), [tab] = await chrome.tabs.query({ url });
+  if (!tab) return chrome.tabs.create({ url });
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true });
+}
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  await lock();
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({ id: "queue", title: "Open the apply queue", contexts: ["action"] });
+  await plan();
+  if (reason === "install") chrome.runtime.openOptionsPage();
+});
+chrome.contextMenus.onClicked.addListener((i) => { if (i.menuItemId === "queue") openQueue(); });
+chrome.runtime.onMessage.addListener((m, from) => { if (!fromUs(from, chrome.runtime.id)) return; if (m === "open-profile") chrome.runtime.openOptionsPage(); if (m === "open-queue") openQueue(); });
+
+// What the code on a form may ask for: your details, the list of built resumes, the one you pick, and to remember answers.
+// Never the key or the password.
+let writing = Promise.resolve();
+const remember = (answers) => (writing = writing.catch(() => {}).then(async () => { // one at a time, so two tabs can't overwrite each other
+  const { saved = [] } = await chrome.storage.local.get("saved");
+  await chrome.storage.local.set({ saved: mergeAnswers(saved, answers) });
+}));
+chrome.runtime.onMessage.addListener((m, from, reply) => {
+  if (!fromForm(from, chrome.runtime.id) || isBanned(from.url)) return;
+  const work = m?.type === "details" ? () => chrome.storage.local.get(["profile", "resumes", "saved"]) : m?.type === "remember" ? () => remember(m.answers) : m?.type === "resumes" ? async () => ((await radar()).key ? (await api("resumes")).resumes : []) : m?.type === "resume" && Number.isInteger(m.id) ? async () => toBase64(await api(`resume/${m.id}`, null, { raw: true })) : null;
+  if (!work) return;
+  work().then((value) => reply(m.type === "details" ? value : { value }), (e) => reply(m.type === "details" ? null : { error: e.message }));
+  return true;
+});
+
+// ---------- filling one page ----------
+// On a sign-in or sign-up page the icon puts your saved email and password in. You press the button.
+async function signInPage(tabId) {
+  const { login } = await chrome.storage.local.get("login"), target = { tabId };
+  await chrome.scripting.executeScript({ target, files: ["lib/signin.js"] });
+  const [{ result: mode }] = await chrome.scripting.executeScript({ target, func: () => globalThis.__jrSignIn.mode() });
+  if (!mode) return false;
+  const ok = login?.email && login?.password && (await chrome.scripting.executeScript({ target, func: (c) => globalThis.__jrSignIn.fill(c), args: [login] }))[0].result;
+  await chrome.scripting.executeScript({ target, func: (t, m) => globalThis.__jobFormFiller.showNote(t, m), args: !login?.password ? ["This page wants a sign-in", "Add your job-site email and password on My details, and this button will fill them in."] : !ok ? ["I couldn't fill this sign-in", "Please type it yourself."]
+    : mode === "in" ? ["Email and password filled", "Press Sign In. If you don't have an account here yet, open Create Account and press this extension's icon again."] : ["Sign-up form filled", "Read the terms, tick the box if you agree, then press Create Account. If you already have an account, open Sign In and press this extension's icon again."] });
+  return true;
+}
+async function fillTab(tab) {
+  const { profile } = await chrome.storage.local.get("profile");
+  if (!profile?.basics?.firstName) return chrome.runtime.openOptionsPage();
+  if (isBanned(tab.url || "")) return notice(tab.id, "Turned off on this site, whose rules forbid automation");
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: FILES });
+    if (canSignIn(tab.url) && (await signInPage(tab.id))) return;
+    const run = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: async () => { try { return await globalThis.__jobFormFiller.run(); } catch (e) { globalThis.__jobFormFiller.showError(e.message); return { fields: 1 }; } } });
+    if (!run.some((r) => r.result?.fields || r.result?.review)) {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.__jobFormFiller.showEmpty() });
+    }
+  } catch (e) {
+    console.warn("Could not run on this page:", e.message);
+    await notice(tab.id, "This page can't be filled");
+  }
+}
+chrome.action.onClicked.addListener(fillTab);
