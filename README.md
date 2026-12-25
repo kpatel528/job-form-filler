@@ -62,3 +62,7 @@ Details, resumes, remembered answers and the job-site password are stored unencr
 ## For developers
 
 `lib/resume.js` reads the resume, `lib/match.js` decides what a question means, `fill.js` works on the page, `lib/page.js` finds Apply and Next, `lib/signin.js` fills sign-in pages, `lib/guard.js` decides who may ask the background part for what, and `queue.js` runs the queue. There is no build step and nothing to install. Run the tests with `node --test tests/*.mjs`. `node tools/package.mjs` makes the zip a browser store takes. PDF reading uses Mozilla's pdf.js 6.5.438, legacy build (Apache 2.0, in `vendor/`).
+
+## Licence
+
+[MIT](LICENSE). pdf.js in `vendor/` is Apache 2.0.
