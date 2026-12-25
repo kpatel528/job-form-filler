@@ -296,11 +296,69 @@ globalThis.__jobFormFiller ??= (() => {
   async function fillPrompt(f, ans, k) {
     const { el } = f;
     if (k !== "skills") { const ok = await pickPrompt(el, ans, k); closePrompt(el); return ok || "No option clearly matches your answer"; }
-    const missed = [], until = Date.now() + 75000 * slack(), all = ans.list.slice(0, 15);
-    for (const s of all) { if (Date.now() > until) { missed.push(s); continue; } if (!(await pickPrompt(el, { value: s }, k))) missed.push(s); }
+    return fillSkills(f, ans.list.slice(0, 15));
+  }
+
+  // Skills are added one at a time: search, wait for that skill's own row, tick it, and see it ticked before the next search. Each search
+  // asks Workday's server, so the old results can stay on screen for seconds; moving on too soon would lose the skill or cancel its tick.
+  const oneOf = (names, s) => M.choose(names, { value: s }, "skills");
+  const ticked = (row) => { const x = row.closest("[data-automation-id=promptLeafNode],[data-automation-id=menuItem],[role=option]") || row; return !!(x.matches("[aria-checked=true],[data-automation-checked=Checked]") || x.querySelector("input:checked,[aria-checked=true],[data-automation-checked=Checked]")); };
+  const tickBox = (row) => (row.closest("[data-automation-id=promptLeafNode],[data-automation-id=menuItem],[role=option]") || row).querySelector("input[type=checkbox],[role=checkbox],[data-automation-id=checkboxPanel],[data-automation-id=checkbox]");
+  async function until(test, ms) { ms *= slack(); for (let t = 0; t < ms; t += 100) { const r = test(); if (r) return r; await sleep(100); } return test(); }
+  // "added", "absent" (the site's list doesn't have it) or "stuck" (it's there, but the tick didn't hold).
+  async function addSkill(el, s, patience) {
+    const had = pills(el), row = () => { const rows = promptRows(), i = oneOf(rows.map(rowName), s); return i < 0 ? null : rows[i]; };
+    const on = () => oneOf(pills(el), s) >= 0 || (row() && ticked(row()));
+    press(el);
+    await sleep(200);
+    const state = () => (noneFound() ? "none" : rowKey()), before = state(); // "No items" from the search before this one is old news too
+    type(el, s);
+    await sleep(250);
+    key(el, "Enter");
+    el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+    let last = null, same = 0, changed = false, extra;
+    for (let t = 0; t < (changed ? 8000 : patience * 2 + 3000) * slack(); t += 100) {
+      if (on() || row()) break;
+      // A search with one result is chosen by the page itself, so make sure it's the right one.
+      extra = pills(el).find((x) => !had.includes(x));
+      if (extra) { await unpick(el, extra); return "absent"; }
+      const now = state();
+      changed ||= now !== before;
+      same = now && now === last && changed ? same + 100 : 0;
+      last = now;
+      if (same >= patience * slack()) return "absent"; // new results came, stayed put, and don't have it
+      await sleep(100);
+    }
+    if (!on() && !row()) return "absent";
+    await sleep(150);
+    for (let tries = 0; tries < 3 && !on(); tries++) {
+      const r = row();
+      if (!r) { await until(row, 1500); continue; }
+      r.scrollIntoView({ block: "nearest" });
+      press((tries && tickBox(r)) || r);
+      await until(on, 2500);
+    }
+    if (!on()) return "stuck";
+    await sleep(300); // a list that redraws itself can drop the tick again
+    return on() ? "added" : "stuck";
+  }
+  let absent = new Set(); // not searched for again on this page until you press Fill yourself
+  async function fillSkills(f, all) {
+    const { el } = f, seen = new Set(), stop = Date.now() + 120000, result = {}, there = (s) => oneOf(pills(el), s) >= 0;
+    for (const patience of [1000, 2500]) { // whatever is missing after the first pass gets a second, slower one
+      for (const s of all) {
+        if (there(s) || seen.has(s) || absent.has(s) || !el.isConnected || Date.now() > stop) continue;
+        result[s] = await addSkill(el, s, patience);
+        if (result[s] === "added" && !there(s)) seen.add(s); // ticked in the list, though its tag isn't shown
+      }
+    }
+    if (el.isConnected && el.value) type(el, "");
     closePrompt(el);
-    if (missed.length) f.note = `Not added: ${missed.join(", ")}`;
-    return missed.length < all.length || "None of your skills are in this site's list";
+    await sleep(300);
+    const missed = all.filter((s) => !there(s) && !seen.has(s)), none = missed.filter((s) => absent.has(s) || result[s] === "absent"), rest = missed.filter((s) => !none.includes(s));
+    none.forEach((s) => absent.add(s));
+    f.note = [none.length && `Not found in this site's list: ${none.join(", ")}`, rest.length && `Please add yourself: ${rest.join(", ")}`].filter(Boolean).join(". ") || undefined;
+    return missed.length < all.length || (rest.length ? "The form didn't accept your skills" : "None of your skills are in this site's list");
   }
 
   // Month, day and year in separate small boxes.
@@ -420,6 +478,7 @@ globalThis.__jobFormFiller ??= (() => {
     const store = await chrome.runtime.sendMessage({ type: "details" });
     if (!store) throw new Error("The extension was updated. Reload this page and try again.");
     profile = store.profile || {}; resumes = store.resumes || []; saved = store.saved || [];
+    if (!opts?.auto) absent = new Set();
     const mine = new Set(fields.filter((f) => f.state === "filled").map((f) => f.el));
     fields = scan();
     checked = null;
@@ -467,16 +526,18 @@ globalThis.__jobFormFiller ??= (() => {
       if (entry) { const seen = (entries[part] ??= []); if (!seen.includes(entry)) seen.push(entry); n = seen.indexOf(entry); }
       if (["prompt", "date"].includes(f.kind) ? !visible(fieldBox(el)) : ["text", "select", "combo"].includes(f.kind) && !visible(el)) { f.state = "gone"; continue; } // an earlier answer hid this one
       f.was = current(f);
-      if (f.was) { f.state = mine.has(el) ? "filled" : "had"; continue; }
+      const more = f.key === "skills" && f.kind === "prompt" && f.was; // some skills are in: add the ones that aren't
+      if (f.was && !more) { f.state = mine.has(el) ? "filled" : "had"; continue; }
       if (f.key === "secret") { f.state = "needs"; f.why = "Private, so always left for you"; continue; }
       if (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")) { f.state = f.required || f.key === "promise" ? "needs" : "optional"; f.why = "Yours to read and agree to"; continue; }
       if (hit?.key === "currentJob" && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
       const past = M.findSaved(f.label, saved);
       const ans = past ? { value: past.a } : hit ? M.answer(hit, profile, { n, section, label: f.label, country: auto?.country, places: auto?.places, title: `${document.title} ${location.hostname} ${location.pathname}` }) : { why: "No saved answer for this question" };
+      if (more && !ans.list) { f.state = "had"; continue; }
       if (ans.why) { f.state = f.required ? "needs" : "optional"; f.why = ans.why; continue; }
       let r;
       try { r = await fillOne(f, ans, past ? null : f.key); } catch (e) { r = "Couldn't fill this one"; console.warn("Job Form Filler:", f.label, e); }
-      if (r === true) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; }
+      if (r === true || more) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; }
     }
     document.activeElement?.blur?.();
     await sleep(250);

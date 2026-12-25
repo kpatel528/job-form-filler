@@ -124,6 +124,9 @@ test("skills: only the skill itself, never a neighbour", () => {
   assert.equal(c(["Python Scripting Tools", "Python (Programming Language)"], "Python"), 1);
   assert.equal(c(["SQL Server", "Structured Query Language (SQL)"], "SQL"), 1);
   assert.equal(c(["JavaScript", "Java Servlets"], "Java"), -1);
+  assert.equal(c(["REST API Testing", "REST API"], "REST APIs"), 1);
+  assert.equal(c(["Node", "NodeJS"], "Node.js"), 1);
+  for (const [o, v] of [["C", "C++"], ["C", "C#"], ["C++", "C"], ["C#", "C"], ["GitHub", "Git"], ["Java", "JavaScript"]]) assert.equal(c([o], v), -1, `${o} is not ${v}`);
   assert.deepEqual(M.wordings("Computer Science (Co-op)", "field"), ["Computer Science (Co-op)", "Computer Science"]);
 });
 

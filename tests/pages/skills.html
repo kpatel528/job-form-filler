@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>Skills search like Workday's: slow, keeps old results on screen, drops the odd click</title>
+<!-- Open through a local server. ?slow=2 doubles the delays. -->
+<style>body{font:15px sans-serif;max-width:760px;margin:30px auto} [data-automation-id=promptLeafNode]{display:flex;gap:8px;padding:6px} [data-automation-widget=wd-popup]{border:1px solid #999;width:340px;max-height:240px;overflow:auto} li{display:inline-block;background:#eee;margin:3px;padding:4px 8px}</style>
+<h1>My Experience</h1>
+<p><label>First name <input name="firstName"></label></p><p><label>Last name <input name="lastName"></label></p><p><label>Email <input type="email" name="email"></label></p>
+<h2>Skills</h2>
+<div data-automation-id="formField-skills"><label for="sk">Type to Add Skills</label>
+  <div data-automation-id="multiSelectContainer"><ul data-automation-id="selectedItemList"></ul><input id="sk" data-uxi-widget-type="selectinput" autocomplete="off"></div></div>
+<div id="pop"></div>
+<script>
+const SLOW = +(new URLSearchParams(location.search).get("slow") || 1), wait = (ms) => new Promise((r) => setTimeout(r, ms * SLOW));
+const LIST = ["Python (Programming Language)", "Python Scripting Tools", "PostgreSQL", "Structured Query Language (SQL)", "SQL Tuning", "JavaScript", "JavaScript Libraries", "TypeScript", "React.js", "Docker", "Docker Swarm", "Kubernetes", "Git", "GitHub", "REST API", "C++", "C (Programming Language)", "Machine Learning", "PyTorch", "Pandas", "FastAPI"];
+if (new URLSearchParams(location.search).get("some")) setTimeout(() => { chosen.add("PostgreSQL"); tags(); });
+const DELAY = [700, 1500, 400, 2600, 900, 1900], chosen = new Set(); let n = 0, run = 0, shownRows = [], clicks = 0;
+window.log = [];
+const list = document.querySelector("ul"), box = document.querySelector("#sk"), pop = document.querySelector("#pop");
+const tags = () => { list.innerHTML = ""; for (const c of chosen) list.append(Object.assign(document.createElement("li"), { textContent: c })); list.querySelectorAll("li").forEach((l) => l.dataset.automationId = "selectedItem"); };
+function draw(rows) {
+  shownRows = rows; pop.innerHTML = "";
+  const w = document.createElement("div"); w.dataset.automationWidget = "wd-popup"; const l = document.createElement("div"); l.dataset.automationId = "activeListContainer"; w.append(l); pop.append(w);
+  if (!rows.length) { l.textContent = "No Items."; return; }
+  for (const r of rows) {
+    const leaf = document.createElement("div"); leaf.dataset.automationId = "promptLeafNode";
+    const c = Object.assign(document.createElement("input"), { type: "checkbox", checked: chosen.has(r), tabIndex: -1 }), t = document.createElement("div"); t.dataset.automationId = "promptOption"; t.dataset.automationLabel = r; t.textContent = r;
+    leaf.append(c, t); l.append(leaf);
+    leaf.onclick = async (e) => { e.preventDefault(); const mine = run; if (++clicks % 4 === 0) { log.push("dropped click on " + r); return; } await wait(600); if (mine !== run) { log.push("tick cancelled by the next search: " + r); return; } chosen.has(r) ? (chosen.delete(r), log.push("UNTICKED " + r)) : chosen.add(r); tags(); draw(shownRows); };
+  }
+}
+box.onclick = () => { if (!pop.firstChild) draw(["All Skills"]); };
+box.onkeydown = async (e) => {
+  if (e.key === "Escape") { pop.innerHTML = ""; return; }
+  if (e.key !== "Enter" || !box.value) return;
+  const q = box.value.toLowerCase().replace(/s$/, ""), mine = ++run;
+  await wait(DELAY[n++ % DELAY.length]); // the old results stay up meanwhile
+  if (mine !== run) return;
+  draw(["Loading"]); await wait(350); if (mine !== run) return; // a half-drawn list
+  draw(LIST.filter((x) => x.toLowerCase().includes(q)));
+};
+// What the extension's own background part would answer.
+const skills = "Python, PostgreSQL, SQL, JavaScript, TypeScript, Docker, Kubernetes, Git, REST APIs, C++, C, PyTorch, Haskell, Machine Learning";
+window.chrome = { runtime: { sendMessage: async (m) => (m.type === "details" ? { profile: { basics: { firstName: "Asha", lastName: "Rao", email: "asha@example.com", skills } }, resumes: [], saved: [] } : m.type === "resumes" ? { value: [] } : null) } };
+</script>
+<script src="../../lib/match.js"></script>
+<script src="../../fill.js"></script>
+<script>window.go = async (o) => { const t = Date.now(); const r = await __jobFormFiller.run(o); return { seconds: Math.round((Date.now() - t) / 1000), chosen: [...chosen], log, left: r.left }; };</script>
