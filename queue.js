@@ -439,7 +439,7 @@ $("#h-clear").onclick = async () => { history = []; await chrome.storage.local.r
 
 async function load() {
   try {
-    const [q, r] = [await api(`queue?order=newest&limit=500${$("#abroad").checked ? "&abroad=true" : ""}`), await api("report?days=7")], keep = [...jobs.values()].filter((j) => j.state !== "waiting"), picked = new Set([...jobs.values()].filter((j) => j.pick).map((j) => j.id));
+    const [q, r] = [await api(`queue?order=newest&limit=1000${$("#abroad").checked ? "&abroad=true" : ""}`), await api("report?days=7")], keep = [...jobs.values()].filter((j) => j.state !== "waiting"), picked = new Set([...jobs.values()].filter((j) => j.pick).map((j) => j.id));
     jobs.clear();
     for (const j of keep) jobs.set(j.id, j);
     // A form left waiting from an earlier run starts again from its link.
