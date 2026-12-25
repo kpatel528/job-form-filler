@@ -3,6 +3,7 @@
 // (lib/signin.js). It has no code that presses Submit or Create Account, or that gets past a CAPTCHA.
 import { api, radar, toBase64 } from "./lib/radar.js";
 import { canSignIn, countryOf, isBoard, isWeb, siteOf } from "./lib/sites.js";
+import { GROUPS, age, group, inOrder, within as postedWithin } from "./lib/when.js";
 
 const $ = (s) => document.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -333,7 +334,7 @@ async function watch() {
 const mode = () => $("#mode").value;
 const parked = () => [...jobs.values()].filter((j) => j.tab && ["needs", "ready"].includes(j.state)).length;
 async function begin() {
-  const chosen = [...jobs.values()].filter((j) => j.pick && j.state === "waiting");
+  const chosen = inOrder([...jobs.values()]).filter((j) => j.pick && j.state === "waiting");
   if (!chosen.length) return toast("Select at least one job first");
   // Asked from the button press itself, because the browser only allows the question then.
   if (!(await chrome.permissions.request({ origins: ["https://*/*"] }))) return toast("Without that permission I can't open the employers' sites");
@@ -387,11 +388,7 @@ function paste(j) {
     li.append(t); t.focus();
   });
 }
-const matches = (j) => { const q = $("#find").value.trim().toLowerCase(); return !q || j.state === "working" || [j.title, j.company, ...(j.locations || [])].join(" ").toLowerCase().includes(q); };
-function age(iso) {
-  const hours = (Date.now() - new Date(iso)) / 36e5;
-  return !iso || !(hours >= 0) ? "" : hours < 1 ? "posted just now" : hours < 24 ? `posted ${Math.floor(hours)}h ago` : `posted ${Math.floor(hours / 24)}d ago`;
-}
+const matches = (j) => { const q = $("#find").value.trim().toLowerCase(); return j.state === "working" || postedWithin($("#posted").value, j.posted_at) && [j.title, j.company, ...(j.locations || [])].join(" ").toLowerCase().includes(q); };
 function draw() {
   if (document.activeElement?.tagName === "TEXTAREA") return; // don't wipe a description you're pasting
   const by = (...s) => [...jobs.values()].filter((j) => s.includes(j.state));
@@ -399,14 +396,17 @@ function draw() {
   put("needs", by("needs"), (j) => row(j, ...(j.tab ? [button("Show", () => show(j)), button("Continue", () => resume(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
   put("ready", by("ready"), (j) => row(j.closedTab ? { ...j, note: "Its tab is closed. Did you submit it?" } : j, ...(j.tab ? [button("Show", () => show(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
   put("boards", by("board"), (j) => row(j, button("Open", () => openBoard(j), "go"), ...(j.resume ? [] : [paste(j)]), sent(j), skip(j), expired(j)));
-  const waiting = by("waiting", "working"), found = waiting.filter(matches);
-  put("list", found, (j) => h("li", {}, h("label", { className: "pick" }, h("input", { type: "checkbox", checked: !!j.pick, disabled: run.on, onchange: (e) => { j.pick = e.target.checked; draw(); } }), h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
-    h("small", {}, [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : ""].filter(Boolean).join(" · "), " ", link(j)))), ...(j.state === "waiting" ? [h("div", {}, skip(j), expired(j))] : [])),  waiting.length ? `None of the ${waiting.length} jobs match “${$("#find").value.trim()}”.` : "Nothing here. New jobs arrive from Job Radar.");
+  const waiting = inOrder(by("waiting", "working")), found = waiting.filter(matches);
+  const item = (j) => h("li", {}, h("label", { className: "pick" }, h("input", { type: "checkbox", checked: !!j.pick, disabled: run.on, onchange: (e) => { j.pick = e.target.checked; draw(); } }), h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
+    h("small", {}, [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : ""].filter(Boolean).join(" · "), " ", link(j)))), ...(j.state === "waiting" ? [h("div", {}, skip(j), expired(j))] : []));
+  const rows = GROUPS.flatMap(([key, name]) => { const of = found.filter((j) => group(j.posted_at) === key); return of.length ? [{ name, count: of.length }, ...of] : []; });
+  put("list", rows, (x) => (x.name ? h("li", { className: "group" }, h("h3", { textContent: x.name }), h("small", { textContent: `${x.count} ${x.count === 1 ? "job" : "jobs"}` })) : item(x)),
+    waiting.length ? `None of the ${waiting.length} jobs match. Change the search or the posted date.` : "Nothing here. New jobs arrive from Job Radar.");
   put("done", by("applied", "resume", "skipped"), (j) => row({ ...j, note: `${{ applied: "Applied", resume: "", skipped: "Skipped" }[j.state]}${j.note ? ` ${j.note}` : ""}` }, ...(j.state === "skipped" ? [back(j)] : [])));
   const gone = [...by("closed", "error"), ...report.filter((r) => ["closed", "error"].includes(r.state) && !by("closed", "error").some((j) => j.id === r.id))];
   put("closed", gone, (j) => row({ ...j, note: `${j.state === "closed" ? "Closed" : "Not working"}${j.note ? `: ${j.note}` : ""}` }, ...(j.state === "closed" && jobs.get(j.id) === j ? [back(j)] : [])), "None.");
-  const n = waiting.filter((j) => j.pick).length;
-  $("#count").textContent = `${n} selected of ${waiting.length}`;
+  const n = waiting.filter((j) => j.pick).length, unseen = waiting.filter((j) => j.pick && !matches(j)).length;
+  $("#count").textContent = `${n} selected of ${waiting.length}${unseen ? ` (${unseen} not shown)` : ""}`;
   $("#start").disabled = run.on || !n; $("#start").textContent = n ? `Start ${n} ${n === 1 ? "job" : "jobs"}` : "Start";
   // Where things stand, at the top and in the tab's own title, so it shows while you're on another tab.
   const you = by("needs").length, ready = by("ready").length;
@@ -439,7 +439,7 @@ $("#h-clear").onclick = async () => { history = []; await chrome.storage.local.r
 
 async function load() {
   try {
-    const [q, r] = [await api(`queue?limit=100${$("#abroad").checked ? "&abroad=true" : ""}`), await api("report?days=7")], keep = [...jobs.values()].filter((j) => j.state !== "waiting"), picked = new Set([...jobs.values()].filter((j) => j.pick).map((j) => j.id));
+    const [q, r] = [await api(`queue?order=newest&limit=500${$("#abroad").checked ? "&abroad=true" : ""}`), await api("report?days=7")], keep = [...jobs.values()].filter((j) => j.state !== "waiting"), picked = new Set([...jobs.values()].filter((j) => j.pick).map((j) => j.id));
     jobs.clear();
     for (const j of keep) jobs.set(j.id, j);
     // A form left waiting from an earlier run starts again from its link.
@@ -456,11 +456,13 @@ $("#sound").onclick = () => tell("needs", "This is the sound", "You'll hear this
 $("#refresh").onclick = $("#abroad").onchange = load;
 $("#details").onclick = () => chrome.runtime.openOptionsPage();
 $("#mode").onchange = draw;
-$("#all").onclick = () => { let n = 0; for (const j of jobs.values()) j.pick = j.state === "waiting" && matches(j) && n++ < 5; draw(); };
+$("#all").onclick = () => { let n = 0; for (const j of inOrder([...jobs.values()])) j.pick = j.state === "waiting" && matches(j) && n++ < 5; draw(); };
 $("#find").oninput = draw;
+$("#posted").onchange = () => { chrome.storage.local.set({ posted: $("#posted").value }); draw(); };
 $("#none").onclick = () => { for (const j of jobs.values()) j.pick = false; draw(); };
 addEventListener("beforeunload", (e) => { if (run.on) e.preventDefault(); });
 history = (await chrome.storage.local.get("history")).history || [];
 drawHistory();
+$("#posted").value = (await chrome.storage.local.get("posted")).posted || "";
 await load();
 watch();

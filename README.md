@@ -31,6 +31,8 @@ Links on LinkedIn, Indeed, Jobright, csjobs.ca and other job boards are not clic
 
 The job sheets sync at 12:03 and 18:00 while the browser is open. Job Radar's own hourly timer covers the rest.
 
+The list is grouped by when each job was posted: the last 24 hours first, then 1 to 3 days ago, then older ones. The run follows that order. Use **Posted any time** to show one period only.
+
 **Skip** takes a job off your list. **Already expired** does the same and marks it "maybe closed" in Job Radar. **Put back** undoes either until you reload the page.
 
 ## The Review page
@@ -61,7 +63,7 @@ Details, resumes, remembered answers and the job-site password are stored unencr
 
 ## For developers
 
-`lib/resume.js` reads the resume, `lib/match.js` decides what a question means, `fill.js` works on the page, `lib/page.js` finds Apply and Next, `lib/signin.js` fills sign-in pages, `lib/guard.js` decides who may ask the background part for what, and `queue.js` runs the queue. There is no build step and nothing to install. Run the tests with `node --test tests/*.mjs`. `node tools/package.mjs` makes the zip a browser store takes. PDF reading uses Mozilla's pdf.js 6.5.438, legacy build (Apache 2.0, in `vendor/`).
+`lib/resume.js` reads the resume, `lib/match.js` decides what a question means, `fill.js` works on the page, `lib/page.js` finds Apply and Next, `lib/signin.js` fills sign-in pages, `lib/when.js` groups jobs by posting date, `lib/guard.js` decides who may ask the background part for what, and `queue.js` runs the queue. There is no build step and nothing to install. Run the tests with `node --test tests/*.mjs`. `node tools/package.mjs` makes the zip a browser store takes. PDF reading uses Mozilla's pdf.js 6.5.438, legacy build (Apache 2.0, in `vendor/`).
 
 ## Licence
 
