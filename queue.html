@@ -4,6 +4,7 @@
 <h1>Apply queue</h1>
 <p>Works through your Job Radar list: opens each job, reads the description, gets a resume built for it, fills the form and goes from page to page. It stops at the last page, and you press Submit. Keep this tab open while it runs, and keep the window it opens in view: browsers slow down windows that are covered.</p>
 <p id="conn" role="status"></p>
+<nav id="sum" aria-label="Where things stand"></nav>
 
 <section id="setup"><div class="grid">
 <label>What to do <select id="mode"><option value="fill">Build resumes and fill the forms</option><option value="resume">Only build the resumes</option></select></label>
@@ -12,12 +13,13 @@
 </div>
 <p id="notice"></p>
 <div class="bar"><button type="button" id="start" class="go">Start</button><button type="button" id="stop" hidden>Stop after this step</button><button type="button" id="sound">Test the sound</button><button type="button" id="refresh">Refresh the list</button><button type="button" id="details">My details</button></div>
+<div id="going" hidden><progress id="bar" max="1" value="0" aria-label="Jobs done in this run"></progress><span id="far"></span></div>
 <p id="now" role="status"></p></section>
 
 <section id="s-needs" hidden><h2>Needs you</h2><ul id="needs" class="rows"></ul></section>
 <section id="s-ready" hidden><h2>Ready to submit</h2><p>Read each one through, then press the site's own Submit button.</p><ul id="ready" class="rows"></ul></section>
 <section id="s-boards" hidden><h2>Open these yourself</h2><p>These links are on job boards, several of which ban automated clicking. Press Open, then the site's Apply button. Once you reach the employer's own page, this takes over.</p><ul id="boards" class="rows"></ul></section>
-<section><h2>Next in line</h2><div class="bar"><button type="button" id="all">Select the first 5</button><button type="button" id="none">Select none</button><span id="count"></span></div><ul id="list" class="rows"></ul></section>
+<section id="s-list"><h2>Next in line</h2><div class="bar"><input id="find" type="search" placeholder="Title, company or place" aria-label="Find a job in this list"><button type="button" id="all">Select the first 5</button><button type="button" id="none">Select none</button><span id="count"></span></div><ul id="list" class="rows"></ul></section>
 <section id="s-done" hidden><h2>Finished</h2><ul id="done" class="rows"></ul></section>
 <section id="s-history" hidden><h2>What happened on each form</h2><p>How much was filled on every page, and which questions were left and why. It holds the questions only, never your answers. Copy it when something isn't working, so it can be fixed.</p><div class="bar"><button type="button" id="h-copy">Copy the report</button><button type="button" id="h-clear">Clear</button></div><ul id="history" class="rows"></ul></section>
 <section id="s-closed"><h2>Closed or broken links, last 7 days</h2><p>Closed postings stay in Job Radar, marked "maybe closed", until you decide.</p><ul id="closed" class="rows"></ul></section>

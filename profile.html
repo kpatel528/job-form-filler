@@ -4,7 +4,8 @@
 <h1>My details</h1>
 <p>Forms are filled only from what's on this page. Anything blank is left for you to answer. It stays in this browser on this computer, apart from what goes into the forms.</p>
 
-<p id="progress" role="status"></p>
+<div id="asks"><p id="progress" role="status"></p><progress id="pbar" max="1" value="0" aria-hidden="true"></progress><label class="check"><input type="checkbox" id="only"> Show only what I haven't answered</label></div>
+<div class="with-nav"><nav id="toc" aria-label="Sections"></nav><div>
 
 <section id="s-radar"><h2>Job Radar</h2>
 <p>Connects this extension to your job list and Resume Studio. In Job Radar, open Settings, Extension, and make a key.</p>
@@ -25,23 +26,23 @@
 <ul id="resumes" class="rows"></ul><p id="read" role="status"></p>
 <h3>Built by Job Radar</h3><p id="built-n" role="status"></p><ul id="built" class="rows"></ul></section>
 
-<section><h2>About you</h2><div class="grid" id="basics"></div></section>
-<section><h2>Education</h2><div id="education"></div><button type="button" data-add="education">Add a school</button></section>
-<section><h2>Experience</h2><p>Only entries marked as a job are used where a form asks for employment.</p><div id="experience"></div><button type="button" data-add="experience">Add an entry</button></section>
+<section id="s-about"><h2>About you</h2><div class="grid" id="basics"></div></section>
+<section id="s-edu"><h2>Education</h2><div id="education"></div><button type="button" data-add="education">Add a school</button></section>
+<section id="s-exp"><h2>Experience</h2><p>Only entries marked as a job are used where a form asks for employment.</p><div id="experience"></div><button type="button" data-add="experience">Add an entry</button></section>
 
-<section><h2>Right to work</h2><p>Answer carefully, because employers rely on this. Leave a line unset if you're unsure, and the form will leave it for you.</p>
+<section id="s-right"><h2>Right to work</h2><p>Answer carefully, because employers rely on this. Leave a line unset if you're unsure, and the form will leave it for you.</p>
 <table><thead><tr><th scope="col">Country</th><th scope="col">Legally allowed to work there now?</th><th scope="col">Need sponsorship, now or later?</th></tr></thead><tbody id="work"></tbody></table>
 <div class="grid" id="status"></div></section>
 
-<section><h2>Common questions</h2><p>These come up again and again on real application forms. Every one you answer here is one the form won't stop for.</p><div class="grid" id="common"></div></section>
-<section><h2>School questions</h2><div class="grid" id="school"></div></section>
-<section><h2>Working arrangements</h2><div class="grid" id="arrange"></div></section>
-<section><h2>Background and conflicts</h2><p>Employers rely on these, so answer them exactly.</p><div class="grid" id="legal"></div></section>
-<section><h2>Personal questions</h2><p>These are usually voluntary. Leave them blank to answer each time yourself, or enter "Prefer not to say".</p><div class="grid" id="personal"></div></section>
-<section><h2>Remembered answers</h2><p>Added when you press "Remember my answers" on a form. You can also add one here, with the question worded as the form words it.</p>
+<section id="s-q-common"><h2>Common questions</h2><p>These come up again and again on real application forms. Every one you answer here is one the form won't stop for.</p><div class="grid" id="common"></div></section>
+<section id="s-q-school"><h2>School questions</h2><div class="grid" id="school"></div></section>
+<section id="s-q-arrange"><h2>Working arrangements</h2><div class="grid" id="arrange"></div></section>
+<section id="s-q-legal"><h2>Background and conflicts</h2><p>Employers rely on these, so answer them exactly.</p><div class="grid" id="legal"></div></section>
+<section id="s-q-personal"><h2>Personal questions</h2><p>These are usually voluntary. Leave them blank to answer each time yourself, or enter "Prefer not to say".</p><div class="grid" id="personal"></div></section>
+<section id="s-q-saved"><h2>Remembered answers</h2><p>Added when you press "Remember my answers" on a form. You can also add one here, with the question worded as the form words it.</p>
 <div class="grid"><label>Question<input id="q-new"></label><label>Your answer<input id="a-new"></label></div><div class="bar"><button type="button" id="qa-add">Add this answer</button></div><ul id="saved" class="rows"></ul></section>
-<section><h2>Delete my data</h2><p>Removes your details, sign-in, resumes and remembered answers from this browser.</p><button type="button" id="wipe" class="danger">Delete everything</button></section>
-</main><div id="toast" role="status"></div>
+<section id="s-wipe-all"><h2>Delete my data</h2><p>Removes your details, sign-in, resumes and remembered answers from this browser.</p><button type="button" id="wipe" class="danger">Delete everything</button></section>
+</div></div></main><div id="toast" role="status"></div>
 <datalist id="hear-list"><option value="Company career website"><option value="Job board"><option value="LinkedIn"><option value="Indeed"><option value="University or college"></datalist>
 <datalist id="level-list"><option value="None"><option value="Basic"><option value="Intermediate"><option value="Advanced"><option value="Fluent"></datalist>
 <datalist id="lang-list"><option value="English"><option value="French"></datalist>

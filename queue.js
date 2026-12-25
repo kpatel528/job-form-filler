@@ -6,7 +6,7 @@ import { canSignIn, countryOf, isBoard, isWeb, siteOf } from "./lib/sites.js";
 
 const $ = (s) => document.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-const jobs = new Map(), run = { on: false, stop: false, id: "", cost: 0 };
+const jobs = new Map(), run = { on: false, stop: false, id: "", cost: 0, all: [] };
 let windowId = null, report = [];
 
 // A hidden tab's own timers are slowed to one a minute; a worker's are not.
@@ -339,7 +339,7 @@ async function begin() {
   if (!(await chrome.permissions.request({ origins: ["https://*/*"] }))) return toast("Without that permission I can't open the employers' sites");
   const { profile } = await chrome.storage.local.get("profile");
   if (!profile?.basics?.firstName && mode() === "fill") return chrome.runtime.openOptionsPage();
-  Object.assign(run, { on: true, stop: false, id: crypto.randomUUID(), cost: 0 });
+  Object.assign(run, { on: true, stop: false, id: crypto.randomUUID(), cost: 0, all: chosen });
   ring("ready").catch(() => {});
   draw();
   let told = false;
@@ -387,6 +387,11 @@ function paste(j) {
     li.append(t); t.focus();
   });
 }
+const matches = (j) => { const q = $("#find").value.trim().toLowerCase(); return !q || j.state === "working" || [j.title, j.company, ...(j.locations || [])].join(" ").toLowerCase().includes(q); };
+function age(iso) {
+  const hours = (Date.now() - new Date(iso)) / 36e5;
+  return !iso || !(hours >= 0) ? "" : hours < 1 ? "posted just now" : hours < 24 ? `posted ${Math.floor(hours)}h ago` : `posted ${Math.floor(hours / 24)}d ago`;
+}
 function draw() {
   if (document.activeElement?.tagName === "TEXTAREA") return; // don't wipe a description you're pasting
   const by = (...s) => [...jobs.values()].filter((j) => s.includes(j.state));
@@ -394,15 +399,23 @@ function draw() {
   put("needs", by("needs"), (j) => row(j, ...(j.tab ? [button("Show", () => show(j)), button("Continue", () => resume(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
   put("ready", by("ready"), (j) => row(j.closedTab ? { ...j, note: "Its tab is closed. Did you submit it?" } : j, ...(j.tab ? [button("Show", () => show(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
   put("boards", by("board"), (j) => row(j, button("Open", () => openBoard(j), "go"), ...(j.resume ? [] : [paste(j)]), sent(j), skip(j), expired(j)));
-  const waiting = by("waiting", "working");
-  put("list", waiting, (j) => h("li", {}, h("label", { className: "pick" }, h("input", { type: "checkbox", checked: !!j.pick, disabled: run.on, onchange: (e) => { j.pick = e.target.checked; draw(); } }), h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
-    h("small", {}, [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", (j.locations || [])[0], j.board ? "you open this one" : ""].filter(Boolean).join(" · "), " ", link(j)))), ...(j.state === "waiting" ? [h("div", {}, skip(j), expired(j))] : [])), "Nothing here. New jobs arrive from Job Radar.");
+  const waiting = by("waiting", "working"), found = waiting.filter(matches);
+  put("list", found, (j) => h("li", {}, h("label", { className: "pick" }, h("input", { type: "checkbox", checked: !!j.pick, disabled: run.on, onchange: (e) => { j.pick = e.target.checked; draw(); } }), h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
+    h("small", {}, [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : ""].filter(Boolean).join(" · "), " ", link(j)))), ...(j.state === "waiting" ? [h("div", {}, skip(j), expired(j))] : [])),  waiting.length ? `None of the ${waiting.length} jobs match “${$("#find").value.trim()}”.` : "Nothing here. New jobs arrive from Job Radar.");
   put("done", by("applied", "resume", "skipped"), (j) => row({ ...j, note: `${{ applied: "Applied", resume: "", skipped: "Skipped" }[j.state]}${j.note ? ` ${j.note}` : ""}` }, ...(j.state === "skipped" ? [back(j)] : [])));
   const gone = [...by("closed", "error"), ...report.filter((r) => ["closed", "error"].includes(r.state) && !by("closed", "error").some((j) => j.id === r.id))];
   put("closed", gone, (j) => row({ ...j, note: `${j.state === "closed" ? "Closed" : "Not working"}${j.note ? `: ${j.note}` : ""}` }, ...(j.state === "closed" && jobs.get(j.id) === j ? [back(j)] : [])), "None.");
   const n = waiting.filter((j) => j.pick).length;
   $("#count").textContent = `${n} selected of ${waiting.length}`;
-  $("#start").disabled = run.on || !n; $("#stop").hidden = !run.on; $("#mode").disabled = $("#refresh").disabled = run.on;
+  $("#start").disabled = run.on || !n; $("#start").textContent = n ? `Start ${n} ${n === 1 ? "job" : "jobs"}` : "Start";
+  // Where things stand, at the top and in the tab's own title, so it shows while you're on another tab.
+  const you = by("needs").length, ready = by("ready").length;
+  $("#sum").replaceChildren(...[["s-needs", you, you === 1 ? "needs you" : "need you", "hot"], ["s-ready", ready, "ready to submit", "good"], ["s-boards", by("board").length, "to open yourself", ""], ["s-list", waiting.length, "in line", ""], ["s-done", by("applied").length, "applied this session", ""]]
+    .filter(([, c]) => c).map(([id, c, t, cls]) => h("a", { href: "#" + id, className: cls }, h("b", { textContent: c }), ` ${t}`)));
+  document.title = you + ready ? `(${you + ready}) Apply queue` : run.on ? "Running, apply queue" : "Apply queue";
+  const over = run.all.filter((j) => !["waiting", "working"].includes(j.state)).length;
+  $("#going").hidden = !run.on; $("#bar").max = run.all.length || 1; $("#bar").value = over; $("#far").textContent = `${over} of ${run.all.length}`;
+  $("#stop").hidden = !run.on; $("#mode").disabled = $("#refresh").disabled = run.on;
   $("#notice").textContent = mode() === "fill" ? "Your resume and details are put into each employer's form. Some sites save them as they're filled in, before you submit." : "Opens each job, reads the description, builds the resume and adds it to this extension. No form is filled.";
 }
 async function openBoard(j) { await open(j, j.url); chrome.windows.update(windowId, { focused: true }).catch(() => {}); }
@@ -443,7 +456,8 @@ $("#sound").onclick = () => tell("needs", "This is the sound", "You'll hear this
 $("#refresh").onclick = $("#abroad").onchange = load;
 $("#details").onclick = () => chrome.runtime.openOptionsPage();
 $("#mode").onchange = draw;
-$("#all").onclick = () => { let n = 0; for (const j of jobs.values()) j.pick = j.state === "waiting" && n++ < 5; draw(); };
+$("#all").onclick = () => { let n = 0; for (const j of jobs.values()) j.pick = j.state === "waiting" && matches(j) && n++ < 5; draw(); };
+$("#find").oninput = draw;
 $("#none").onclick = () => { for (const j of jobs.values()) j.pick = false; draw(); };
 addEventListener("beforeunload", (e) => { if (run.on) e.preventDefault(); });
 history = (await chrome.storage.local.get("history")).history || [];

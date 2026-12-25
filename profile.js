@@ -50,12 +50,23 @@ function draw() {
   p.basics ??= {}; p.education ??= []; p.experience ??= []; p.answers ??= {}; p.answers.work ??= {};
   $("#basics").replaceChildren(...FIELDS.basics.map((f) => control(f, p.basics)));
   const asked = ["common", "school", "arrange", "legal", "personal", "status"].flatMap((k) => FIELDS[k].map(([x]) => x)).filter((x) => x !== "hear"), left = asked.filter((x) => !p.answers[x]).length;
+  const empty = (k) => FIELDS[k].filter(([x]) => x !== "hear" && !p.answers[x]).length;
+  $("#pbar").max = asked.length; $("#pbar").value = asked.length - left;
+  // The menu says how many questions are still open in each section.
+  const open = { "s-q-common": empty("common"), "s-q-school": empty("school"), "s-q-arrange": empty("arrange"), "s-q-legal": empty("legal"), "s-q-personal": empty("personal"),
+    "s-about": FIELDS.basics.filter(([x]) => ["firstName", "lastName", "email", "phone", "street", "city"].includes(x) && !p.basics[x]).length, "s-edu": p.education.length ? 0 : 1, "s-exp": p.experience.length ? 0 : 1 };
+  $("#toc").replaceChildren(...[...document.querySelectorAll("section")].map((x) => h("a", { href: "#" + x.id }, x.querySelector("h2").textContent, ...(open[x.id] ? [h("span", { className: "left", textContent: open[x.id], title: `${open[x.id]} still blank` })] : []))));
   $("#progress").textContent = left ? `${asked.length - left} of ${asked.length} questions answered.` : "Every question is answered.";
   for (const k of ["common", "school", "arrange", "legal", "personal", "status"]) $("#" + k).replaceChildren(...FIELDS[k].map((f) => control(f, p.answers)));
   const own = data.resumes.filter((r) => !r.job).at(-1);
   if (own) $("#basics").append(h("div", { className: "wide" }, h("button", { type: "button", textContent: `Take skills from ${own.name}`, onclick: async () => {
     try { const s = parseResume(await readResume(fileOf(own))).basics.skills; if (!s) return toast("I couldn't find a skills section in it"); p.basics.skills = s; await save(); draw(); } catch (e) { toast(e.message); }
   } })));
+  const only = $("#only").checked;
+  for (const k of ["common", "school", "arrange", "legal", "personal"]) {
+    if (only) [...$("#" + k).children].forEach((el, i) => { el.hidden = !!p.answers[FIELDS[k][i][0]] || FIELDS[k][i][0] === "hear"; });
+    $("#s-q-" + k).hidden = only && !empty(k);
+  }
   $("#personal").querySelectorAll("input").forEach((e) => e.setAttribute("list", "decline"));
   for (const k of ["education", "experience"]) $("#" + k).replaceChildren(...p[k].map((item, i) => h("div", { className: "entry" }, h("div", { className: "grid" }, ...FIELDS[k].map((f) => control(f, item))), h("button", { type: "button", textContent: "Remove", onclick: () => { p[k].splice(i, 1); save(); draw(); } }))));
   $("#work").replaceChildren(...[["canada", "Canada"], ["usa", "United States"], ["other", "Anywhere else"]].map(([c, name]) => {
@@ -106,6 +117,7 @@ $("#wipe").onclick = async () => { if (!confirm("Delete your details, resumes an
 // Answers remembered on a form in another tab show up here, and aren't overwritten by this page.
 chrome.storage.onChanged.addListener((c) => { if (c.saved?.newValue && JSON.stringify(c.saved.newValue) !== JSON.stringify(data.saved)) { data.saved = c.saved.newValue; draw(); }
   if (c.resumes?.newValue && c.resumes.newValue.map((r) => `${r.job}|${r.name}|${r.data.length}`).join() !== data.resumes.map((r) => `${r.job}|${r.name}|${r.data.length}`).join()) { data.resumes = c.resumes.newValue; draw(); } });
+$("#only").onchange = draw;
 $("#qa-add").onclick = () => {
   const q = $("#q-new").value.trim(), a = $("#a-new").value.trim();
   if (!q || !a) return toast("Fill in both boxes");
