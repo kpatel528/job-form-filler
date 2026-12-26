@@ -49,10 +49,11 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   await lock();
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: "queue", title: "Open the apply queue", contexts: ["action"] });
+  chrome.contextMenus.create({ id: "guide", title: "How to use this", contexts: ["action"] });
   await plan();
-  if (reason === "install") chrome.runtime.openOptionsPage();
+  if (reason === "install") chrome.tabs.create({ url: chrome.runtime.getURL("guide.html") });
 });
-chrome.contextMenus.onClicked.addListener((i) => { if (i.menuItemId === "queue") openQueue(); });
+chrome.contextMenus.onClicked.addListener((i) => { if (i.menuItemId === "queue") openQueue(); if (i.menuItemId === "guide") chrome.tabs.create({ url: chrome.runtime.getURL("guide.html") }); });
 chrome.runtime.onMessage.addListener((m, from) => { if (!fromUs(from, chrome.runtime.id)) return; if (m === "open-profile") chrome.runtime.openOptionsPage(); if (m === "open-queue") openQueue(); });
 
 // What the code on a form may ask for: your details, the list of built resumes, the one you pick, and to remember answers.

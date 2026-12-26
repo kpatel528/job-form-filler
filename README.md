@@ -7,7 +7,9 @@ A browser extension that works through your Job Radar list: it opens each job, g
 1. Open `opera://extensions` (or `chrome://extensions`).
 2. Turn on **Developer mode**.
 3. Press **Load unpacked** and choose this `form-filler` folder. Keep the folder where it is, because the browser reads it from there.
-4. The **My details** page opens. Add your resume, check what it read, then fill in what a resume doesn't say: phone, address, right to work, start date.
+4. The guide opens, with pictures. Follow its first steps: open **My details**, add your resume, check what it read, then fill in what a resume doesn't say: phone, address, right to work, start date.
+
+To see the guide again, right-click the extension's icon and choose **How to use this**.
 
 ## Use
 

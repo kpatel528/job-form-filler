@@ -6,5 +6,5 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const { version } = JSON.parse(readFileSync(root + "manifest.json", "utf8")), out = `dist/job-form-filler-${version}.zip`;
 mkdirSync(root + "dist", { recursive: true });
 rmSync(root + out, { force: true });
-execFileSync("zip", ["-qrX", out, "manifest.json", "background.js", "fill.js", "profile.html", "profile.css", "profile.js", "queue.html", "queue.js", "icons", "lib", "vendor", "-x", "*.DS_Store"], { cwd: root });
+execFileSync("zip", ["-qrX", out, "manifest.json", "background.js", "fill.js", "profile.html", "profile.css", "profile.js", "queue.html", "queue.js", "guide.html", "guide.css", "guide.js", "guide", "icons", "lib", "vendor", "-x", "*.DS_Store"], { cwd: root });
 console.log(out);
