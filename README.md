@@ -15,7 +15,7 @@ To see the guide again, right-click the extension's icon and choose **How to use
 
 1. Open the application form and click the extension's icon (or press Alt+Shift+F).
 2. Green boxes are filled. Orange boxes need you. The panel lists them; click one to jump to it. If the panel covers something, drag it by its title, drag an edge or corner to resize it, or press **–** to make it small.
-3. Under **Resume**, the panel shows the ones built for that company. To use another, search by company, job title or file name. Press **Attach**, or **Download** if the site's upload box can't be reached. This works on any job page you opened yourself, not only from the queue.
+3. Under **Resume**, the panel shows the ones built for that company. To use another, search by company, job title or file name. Press **Attach**, or **Download** if the site's upload box can't be reached. This works on any job page you opened yourself, not only from the queue. If the posting asks for a cover letter or transcript, the panel says so and adds them, in one PDF if that is what it wants. The letter is written from your saved facts by the AI in Job Radar, so read it first. The transcript needs one switch in Job Radar: Settings, Extension, **Let the extension attach my transcript**.
 4. After answering the orange ones, press **Remember my answers** to reuse them on later forms.
 5. Check everything and submit it yourself. On forms with several pages, click the icon on each page.
 
@@ -64,11 +64,11 @@ The apply queue page lists **What happened on each form**: how much was filled o
 
 ## Your data
 
-Details, resumes, remembered answers and the job-site password are stored unencrypted in this browser profile, on this computer. The code that works inside a job site can't read that storage: it gets your details and resumes, never the Job Radar key or the password. It talks to your own Job Radar only: job links, descriptions, resumes and what happened to each job. Your answers are never sent there. The job site receives what is put in its form, and some sites (Ashby is one) save each answer as it is typed, before you submit.
+Details, resumes, remembered answers and the job-site password are stored unencrypted in this browser profile, on this computer. The code that works inside a job site can't read that storage: it gets your details, the names of your resumes and the one file you pick, never the Job Radar key or the password. It talks to your own Job Radar only: job links, descriptions, resumes and what happened to each job. Your answers are never sent there. The job site receives what is put in its form, and some sites (Ashby is one) save each answer as it is typed, before you submit.
 
 ## For developers
 
-`lib/resume.js` reads the resume, `lib/match.js` decides what a question means, `fill.js` works on the page, `lib/page.js` finds Apply and Next, `lib/signin.js` fills sign-in pages, `lib/when.js` groups jobs by posting date, `lib/guard.js` decides who may ask the background part for what, and `queue.js` runs the queue. There is no build step and nothing to install. Run the tests with `node --test tests/*.mjs`. `node tools/package.mjs` makes the zip a browser store takes. PDF reading uses Mozilla's pdf.js 6.5.438, legacy build (Apache 2.0, in `vendor/`).
+`lib/resume.js` reads the resume, `lib/match.js` decides what a question means, `fill.js` works on the page, `lib/page.js` finds Apply and Next, `lib/signin.js` fills sign-in pages, `lib/when.js` groups jobs by posting date, `lib/guard.js` decides who may ask the background part for what, and `queue.js` runs the queue. There is no build step and nothing to install. Run the tests with `node --test tests/*.mjs`. `tests/bench/` times the extension on made-up forms: serve this folder, open `tests/bench/index.html`, and run `await bench.all("/")` in the console. `node tools/package.mjs` makes the zip a browser store takes. PDF reading uses Mozilla's pdf.js 6.5.438, legacy build (Apache 2.0, in `vendor/`).
 
 ## Licence
 

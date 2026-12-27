@@ -144,3 +144,29 @@ test("resumes are found by company, title or file name, and the page's company c
   assert.ok(M.fitsPage(list[1], "Jobs at RBC") > 0); assert.equal(M.fitsPage(list[1], "arbce.example"), 0); assert.equal(M.fitsPage(list[2], "Birch Labs"), 0);
   assert.equal(M.fitsPage({ company: "The Bay" }, "the best jobs"), 0);
 });
+test("SuccessFactors questions, in English and French", () => {
+  const answers = { ...P.answers, coop: "yes", coopTerms: "2", gpaPercent: "82", events: "no", english: "Fluent" }, me = { ...P, answers };
+  const say = (l, p = me, more) => { const c = M.classify(l); return c ? M.answer(c, p, { label: l, title: "Example Firm", ...more }) : null; };
+  assert.equal(say("What is your Grade Point Average (GPA) as a percentage (%)? / Quelle est votre moyenne pondérée?").value, "82");
+  assert.ok(say("What is your Grade Point Average (GPA) as a percentage (%)?", P).why); // a 4-point GPA is never turned into a percentage
+  const terms = say("How many co-op/internship terms have you completed to date?");
+  assert.equal(M.choose(["0", "1", "2", "3", "4", "5"], terms, "coopTerms"), 2);
+  assert.equal(M.choose(["Other", "Yes - for any employer in Canada", "Yes - for my present employer"], say("Are you legally eligible to work in Canada?"), "auth"), 1);
+  assert.notEqual(key("Country/Region"), "province");
+});
+test("a program that isn't on the list falls back in your order", () => {
+  const edu = (field, more) => ({ ...P, education: [{ ...P.education[0], field, ...more }] }), f = (p) => { const c = M.classify("Field of Study"); return M.answer(c, p, { label: "Field of Study", title: "x" }); };
+  assert.deepEqual(f(edu("Software Engineering")).also, ["Computer Engineering", "Computer Science"]);
+  assert.deepEqual(f(edu("Software Engineering", { fieldAlso: "Data Science; Mathematics" })).also, ["Data Science", "Mathematics"]);
+  assert.deepEqual(f(edu("History")).also, []); // nothing near is guessed for other programs
+  const pick = (list, v) => list[M.choose(list, { value: v }, "field")] ?? null;
+  assert.equal(pick(["Computer Science", "Engineering, Software"], "Software Engineering"), "Engineering, Software");
+  assert.equal(pick(["Software Engineering Technology", "Civil Engineering"], "Software Engineering"), null);
+  assert.equal(pick(["Computer Engineering", "Computer Science"], "Software Engineering"), null);
+});
+test("a resume is matched to a page that names the job", () => {
+  const r = { company: "Example Firm", title: "Analyst Intern, Data & Technology Enablement" };
+  assert.ok(M.fitsPage(r, "Career Opportunities", "Career Opportunities Analyst Intern Data Technology Enablement Example Firm") >= 0);
+  assert.ok(M.fitsPage(r, "Analyst Intern, Data & Technology Enablement", "") > 0);
+  assert.equal(M.fitsPage(r, "Junior Cook", "Junior Cook at Maple Diner"), 0);
+});

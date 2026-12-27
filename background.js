@@ -57,7 +57,7 @@ chrome.contextMenus.onClicked.addListener((i) => { if (i.menuItemId === "queue")
 chrome.runtime.onMessage.addListener((m, from) => { if (!fromUs(from, chrome.runtime.id)) return; if (m === "open-profile") chrome.runtime.openOptionsPage(); if (m === "open-queue") openQueue(); });
 
 // What the code on a form may ask for: your details, the list of built resumes, the one you pick, and to remember answers.
-// Never the key or the password.
+// Also, for a resume Job Radar built, the cover letter and transcript its posting asks for. Never the key or the password.
 let writing = Promise.resolve();
 const remember = (answers) => (writing = writing.catch(() => {}).then(async () => { // one at a time, so two tabs can't overwrite each other
   const { saved = [] } = await chrome.storage.local.get("saved");
@@ -68,9 +68,21 @@ const layout = async (value) => {
   if (value) await chrome.storage.local.set({ layout: now });
   return now;
 };
+// A form gets your resumes' names. The files are large, so each one crosses only when you pick it.
+const noFiles = async () => { const d = await chrome.storage.local.get(["profile", "resumes", "saved", "layout"]); return { ...d, resumes: (d.resumes || []).map(({ data, ...r }) => r) }; };
+const oneFile = async ({ id, name }) => {
+  const { resumes = [] } = await chrome.storage.local.get("resumes"), kept = resumes.find((r) => (Number.isInteger(id) ? r.doc === id : !r.doc && r.name === name));
+  if (kept?.data) return kept.data;
+  if (!Number.isInteger(id)) throw new Error("That file isn't in this browser any more.");
+  return toBase64(await api(`resume/${id}`, null, { raw: true }));
+};
+// The papers a posting asks for next to the resume. Job Radar hands over the transcript only if you switched that on there.
+const papers = ({ id }, more = "", body = null, opt) => { if (!Number.isInteger(id)) throw new Error("That resume isn't from Job Radar."); return api(`papers/${id}${more}`, body, opt); };
+const onePaper = async (m) => toBase64(await papers(m, `/file?parts=${String(m.parts).replace(/[^a-z,]/g, "")}`, null, { raw: true }));
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   if (!fromForm(from, chrome.runtime.id) || isBanned(from.url)) return;
-  const work = m?.type === "details" ? () => chrome.storage.local.get(["profile", "resumes", "saved", "layout"]) : m?.type === "layout" ? () => layout(m.value) : m?.type === "remember" ? () => remember(m.answers) : m?.type === "resumes" ? async () => ((await radar()).key ? (await api("resumes")).resumes : []) : m?.type === "resume" && Number.isInteger(m.id) ? async () => toBase64(await api(`resume/${m.id}`, null, { raw: true })) : null;
+  const work = m?.type === "details" ? noFiles : m?.type === "layout" ? () => layout(m.value) : m?.type === "remember" ? () => remember(m.answers) : m?.type === "resumes" ? async () => ((await radar()).key ? (await api("resumes")).resumes : []) : m?.type === "resume" ? () => oneFile(m)
+    : m?.type === "papers" ? async () => papers(m) : m?.type === "letter" ? async () => papers(m, "/cover-letter", {}) : m?.type === "paper" ? () => onePaper(m) : null;
   if (!work) return;
   work().then((value) => reply(m.type === "details" ? value : { value }), (e) => reply(m.type === "details" ? null : { error: e.message }));
   return true;

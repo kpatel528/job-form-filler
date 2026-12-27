@@ -5,6 +5,27 @@ globalThis.__jobFormFiller ??= (() => {
   // A covered window's timers are slowed to one a second. The queue page keeps proper time, so ask it, and give the page itself longer too.
   const sleep = (ms) => (document.hidden && auto ? Promise.race([wait(ms), chrome.runtime.sendMessage({ type: "sleep", ms }).then((r) => (r === "awake" ? 0 : new Promise(() => {})), () => new Promise(() => {}))]) : wait(ms));
   const slack = () => (document.hidden ? 3 : 1);
+  // Waiting for the page: go on the moment it changes, not after a fixed pause. These notices also arrive on time in a covered window.
+  let stirred = 0, wake = [];
+  const eye = new MutationObserver(() => { stirred = performance.now(); wake.splice(0).forEach((f) => f()); });
+  const watchPage = () => eye.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  const nudge = (ms) => Promise.race([new Promise((r) => wake.push(r)), sleep(ms)]);
+  const breath = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); }); // lets the page's own code run, without a timer
+  // The first true answer from `test`, or its last one when the time is up.
+  async function until(test, ms) {
+    const end = performance.now() + ms * slack();
+    for (;;) {
+      const r = test(), left = end - performance.now();
+      if (r || left <= 0) return r;
+      await nudge(Math.min(left, 60));
+      await sleep(8); // a page often changes in several small steps: look once for all of them
+    }
+  }
+  // Until nothing has changed for `calm`, or `most` has passed.
+  async function quiet(calm, most) {
+    const from = performance.now(), end = from + most * slack();
+    for (;;) { const now = performance.now(), still = now - Math.max(stirred, from); if (still >= calm || now >= end) return; await sleep(Math.min(calm - still + 2, end - now)); }
+  }
   let fields = [], panel, profile, resumes, saved, listError = "", listed = false, asking = null, typed = "", auto = null, checked = null;
 
   // ---------- reading the page ----------
@@ -124,10 +145,12 @@ globalThis.__jobFormFiller ??= (() => {
     }
     // Yes/No drawn as two buttons
     if (el.getAttribute("role") === "group" || el.getAttribute("role") === "radiogroup") {
-      const btns = [...el.querySelectorAll("button[aria-pressed],button[data-option],button[role=radio]")];
-      if (btns.length >= 2 && visible(btns[0])) {
+      let btns = [...el.querySelectorAll("button[aria-pressed],button[data-option],button[role=radio]")];
+      // Circles drawn by the site, with no real radio box behind them. Their words may stand beside them.
+      if (!btns.length && !el.querySelector("input[type=radio]")) btns = [...el.querySelectorAll("[role=radio]")];
+      if (btns.length >= 2 && (visible(btns[0]) || visible(btns[0].parentElement))) {
         el.querySelectorAll("input,button").forEach((x) => done.add(x));
-        const opts = btns.map((b) => b.textContent.trim());
+        const opts = btns.map((b) => b.textContent.trim() || byIds(b, "aria-labelledby") || b.getAttribute("aria-label") || (b.parentElement !== el ? text(b.parentElement) : text(b.nextElementSibling)));
         out.push({ kind: "buttons", el, els: btns, opts, label: byIds(el, "aria-labelledby") || nearbyText([el], opts) });
       }
       return;
@@ -145,6 +168,8 @@ globalThis.__jobFormFiller ??= (() => {
       out.push({ kind: single ? "tick" : type, el, els, opts, label: single ? optionLabel(el) || nearbyText([el]) : legend || nearbyText(els, opts) });
       return;
     }
+    // SuccessFactors draws its upload boxes itself: the real one only appears in a pop-up, after a press on the plus.
+    if (el.matches(".attachmentField") && visible(el) && !el.querySelector("input[type=file]")) { out.push({ kind: "file", slot: true, el, els: [el], label: text(el.querySelector("label")) || nearbyText([el]) }); return; }
     if (type === "file") { out.push({ kind: "file", el, els: [el], label: [nearbyText([el]), fileButton(el), byIds(el.closest("[role=group]") || el, "aria-labelledby"), text(el.labels?.[0]), el.name, el.id].join(" ") }); return; }
     const combo = el.getAttribute("role") === "combobox" || (tag === "BUTTON" && el.getAttribute("aria-haspopup") === "listbox");
     const plain = tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" && !["hidden", "submit", "button", "image", "reset", "range", "color", "search"].includes(type)) || (tag === "INPUT" && combo);
@@ -166,7 +191,8 @@ globalThis.__jobFormFiller ??= (() => {
     if (kind === "buttons") return els.flatMap((x, i) => (x.getAttribute("aria-pressed") === "true" || x.getAttribute("aria-checked") === "true" || /_active|selected/.test(x.className) ? [f.opts[i]] : [])).join("; ");
     if (kind === "combo") {
       if (el.tagName === "BUTTON") { const t = el.textContent.trim(); return /^(select( one)?|choose.*|please select.*)?$/i.test(t) ? "" : t; }
-      return (comboBox(el)?.querySelector("[class*=single-value],[class*=singleValue],[class*=multi-value__label]")?.textContent || el.value || "").trim();
+      const t = (comboBox(el)?.querySelector("[class*=single-value],[class*=singleValue],[class*=multi-value__label]")?.textContent || el.value || "").trim();
+      return /^(no selection|aucune s[ée]lection|select( one| an option)?|please select|choose( one| an option)?)\W*$/i.test(t) ? "" : t;
     }
     return "";
   }
@@ -187,16 +213,14 @@ globalThis.__jobFormFiller ??= (() => {
     const box = (id && root.getElementById?.(id)) || null;
     return [...(box || root).querySelectorAll("[role=option]")].filter((o) => visible(o) && o.getAttribute("aria-disabled") !== "true");
   }
-  async function settle(el, ms, before = "") {
-    ms *= slack();
-    let last = "", still = 0;
-    for (let t = 0; t < ms; t += 80) {
-      await sleep(80);
+  // The list, once it is there and has held still for a moment.
+  async function settle(el, ms, before = "", calm = 50) {
+    let last = "", since = 0;
+    await until(() => {
       const now = listOptions(el).map((o) => o.textContent).join("|");
-      still = now && now === last && now !== before ? still + 1 : 0;
-      last = now;
-      if (still >= 2) break;
-    }
+      if (now !== last) { last = now; since = performance.now(); }
+      return now && now !== before && performance.now() - since >= calm;
+    }, ms);
     return listOptions(el);
   }
   async function fillCombo(f, ans, k) {
@@ -207,22 +231,24 @@ globalThis.__jobFormFiller ??= (() => {
       const chosen = opts[i].textContent.trim();
       opts[i].scrollIntoView({ block: "nearest" });
       press(opts[i]);
-      for (let t = 0; t < 8; t++) { await sleep(80); const c = current(f); if (c.length > 1 && (M.norm(chosen).includes(M.norm(c)) || M.norm(c).startsWith(M.norm(chosen)))) return true; }
-      return false;
+      return !!(await until(() => { const c = current(f); return M.norm(c) === M.norm(chosen) || (c.length > 1 && (M.norm(chosen).includes(M.norm(c)) || M.norm(c).startsWith(M.norm(chosen)))); }, 640));
     };
     el.focus();
     press(el);
-    let opts = await settle(el, 500);
-    if (!opts.length && el.tagName !== "BUTTON") { key(el, "ArrowDown"); opts = await settle(el, 600); }
+    const query = ans.city || ans.value, canSearch = el.tagName === "INPUT" && query && !ans.eeo && ans.yesno === undefined; // some lists stay empty until you type
+    // SuccessFactors sends a list a hundred rows at a time. A shorter one is all there is, so searching it would find nothing new.
+    const paged = el.matches("[class*=paginatedselect]");
+    let opts = await settle(el, paged ? 3500 : canSearch ? 250 : 500);
+    if (!opts.length && !paged && el.tagName !== "BUTTON") { key(el, "ArrowDown"); opts = await settle(el, canSearch ? 200 : 600); }
     if (await pick(opts)) return true;
-    const query = ans.city || ans.value;
-    if (el.tagName === "INPUT" && query && !ans.eeo && ans.yesno === undefined) {
+    if (canSearch && !(paged && opts.length && opts.length < 95)) {
       const before = opts.map((o) => o.textContent).join("|");
       type(el, query);
-      if (await pick(await settle(el, 3500, before))) return true;
+      if (await pick(await settle(el, 3500, before, 120))) return true;
       type(el, "");
     }
     key(el, "Escape");
+    if (paged) document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); // it closes on a press outside
     el.blur();
     return false;
   }
@@ -240,20 +266,18 @@ globalThis.__jobFormFiller ??= (() => {
   const noneFound = () => [...document.querySelectorAll("[data-automation-widget=wd-popup],[data-automation-id=activeListContainer]")].some((x) => visible(x) && /^\W*no (items|results|matches|options)/i.test(x.textContent.trim()));
   // Waits for the list to stop changing, or for a choice to appear beside the box.
   async function rowsAfter(el, before, count, ms) {
-    ms *= slack();
-    let last = null, still = 0;
-    for (let t = 0; t < ms; t += 100) {
-      await sleep(100);
-      if (pills(el).length > count) return [];
-      const now = rowKey();
-      still = now && now === last && now !== before ? still + 1 : 0;
-      last = now;
-      if (still >= 2 || (t > 600 * slack() && !now && noneFound())) break;
-    }
-    return rowKey() === before ? [] : promptRows();
+    const from = performance.now();
+    let last = null, since = from;
+    const got = await until(() => {
+      if (pills(el).length > count) return "chosen";
+      const now = rowKey(), at = performance.now();
+      if (now !== last) { last = now; since = at; }
+      return (now && now !== before && at - since >= 200) || (!now && at - from > 600 * slack() && noneFound());
+    }, ms);
+    return got === "chosen" || rowKey() === before ? [] : promptRows();
   }
   function closePrompt(el) { key(document.activeElement || el, "Escape"); key(el, "Escape"); el.blur(); for (const t of ["mousedown", "mouseup"]) document.body.dispatchEvent(new MouseEvent(t, { bubbles: true })); }
-  const unpick = async (el, name) => { const p = [...fieldBox(el).querySelectorAll("[data-automation-id=selectedItem],[data-automation-id=selectedItemList] li")].find((x) => x.textContent.replace(/\s+/g, " ").trim() === name); const x = p?.querySelector("[data-automation-id=DELETE_charm],[data-automation-id*=delete i],[role=button],button"); if (x) { press(x); await sleep(300); } };
+  const unpick = async (el, name) => { const p = [...fieldBox(el).querySelectorAll("[data-automation-id=selectedItem],[data-automation-id=selectedItemList] li")].find((x) => x.textContent.replace(/\s+/g, " ").trim() === name); const x = p?.querySelector("[data-automation-id=DELETE_charm],[data-automation-id*=delete i],[role=button],button"); if (x) { press(x); await until(() => !pills(el).includes(name), 300); } };
   // Chooses one thing. Returns true, or false with the box left as it was.
   async function pickPrompt(el, ans, k) {
     const had = pills(el), fresh = () => pills(el).find((x) => !had.includes(x));
@@ -280,7 +304,7 @@ globalThis.__jobFormFiller ??= (() => {
     }
     for (const q of M.wordings(query, k)) {
       press(el);
-      await sleep(150);
+      await until(rowKey, 150);
       const before = rowKey();
       type(el, q);
       key(el, "Enter");
@@ -304,33 +328,34 @@ globalThis.__jobFormFiller ??= (() => {
   const oneOf = (names, s) => M.choose(names, { value: s }, "skills");
   const ticked = (row) => { const x = row.closest("[data-automation-id=promptLeafNode],[data-automation-id=menuItem],[role=option]") || row; return !!(x.matches("[aria-checked=true],[data-automation-checked=Checked]") || x.querySelector("input:checked,[aria-checked=true],[data-automation-checked=Checked]")); };
   const tickBox = (row) => (row.closest("[data-automation-id=promptLeafNode],[data-automation-id=menuItem],[role=option]") || row).querySelector("input[type=checkbox],[role=checkbox],[data-automation-id=checkboxPanel],[data-automation-id=checkbox]");
-  async function until(test, ms) { ms *= slack(); for (let t = 0; t < ms; t += 100) { const r = test(); if (r) return r; await sleep(100); } return test(); }
-  // "added", "absent" (the site's list doesn't have it) or "stuck" (it's there, but the tick didn't hold).
+  // "added", "none" (the site says it has no such skill), "absent" (its list doesn't show it) or "stuck" (it's there, but the tick didn't hold).
   async function addSkill(el, s, patience) {
     const had = pills(el), row = () => { const rows = promptRows(), i = oneOf(rows.map(rowName), s); return i < 0 ? null : rows[i]; };
     const on = () => oneOf(pills(el), s) >= 0 || (row() && ticked(row()));
     press(el);
-    await sleep(200);
+    await until(() => rowKey() || noneFound(), 200);
     const state = () => (noneFound() ? "none" : rowKey()), before = state(); // "No items" from the search before this one is old news too
     type(el, s);
-    await sleep(250);
+    await sleep(80);
     key(el, "Enter");
     el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-    let last = null, same = 0, changed = false, extra;
-    for (let t = 0; t < (changed ? 8000 : patience * 2 + 3000) * slack(); t += 100) {
+    let last = null, since = 0, changed = false, extra;
+    for (const from = performance.now(); performance.now() - from < (changed ? 8000 : patience * 2 + 3000) * slack();) {
       if (on() || row()) break;
       // A search with one result is chosen by the page itself, so make sure it's the right one.
       extra = pills(el).find((x) => !had.includes(x));
       if (extra) { await unpick(el, extra); return "absent"; }
       const now = state();
       changed ||= now !== before;
-      same = now && now === last && changed ? same + 100 : 0;
+      if (!now || !changed || now !== last) since = performance.now();
       last = now;
-      if (same >= patience * slack()) return "absent"; // new results came, stayed put, and don't have it
-      await sleep(100);
+      const held = performance.now() - since;
+      if (now === "none" && before !== "none") { if (held >= 1500 * slack()) return "none"; } else if (held >= patience * slack()) return "absent"; // new results came, stayed put, and don't have it
+      await nudge(60);
+      await sleep(8);
     }
     if (!on() && !row()) return "absent";
-    await sleep(150);
+    await sleep(60);
     for (let tries = 0; tries < 3 && !on(); tries++) {
       const r = row();
       if (!r) { await until(row, 1500); continue; }
@@ -339,7 +364,7 @@ globalThis.__jobFormFiller ??= (() => {
       await until(on, 2500);
     }
     if (!on()) return "stuck";
-    await sleep(300); // a list that redraws itself can drop the tick again
+    await quiet(150, 300); // a list that redraws itself can drop the tick again
     return on() ? "added" : "stuck";
   }
   let absent = new Set(); // not searched for again on this page until you press Fill yourself
@@ -347,15 +372,15 @@ globalThis.__jobFormFiller ??= (() => {
     const { el } = f, seen = new Set(), stop = Date.now() + 120000, result = {}, there = (s) => oneOf(pills(el), s) >= 0;
     for (const patience of [1000, 2500]) { // whatever is missing after the first pass gets a second, slower one
       for (const s of all) {
-        if (there(s) || seen.has(s) || absent.has(s) || !el.isConnected || Date.now() > stop) continue;
+        if (there(s) || seen.has(s) || absent.has(s) || result[s] === "none" || !el.isConnected || Date.now() > stop) continue;
         result[s] = await addSkill(el, s, patience);
         if (result[s] === "added" && !there(s)) seen.add(s); // ticked in the list, though its tag isn't shown
       }
     }
     if (el.isConnected && el.value) type(el, "");
     closePrompt(el);
-    await sleep(300);
-    const missed = all.filter((s) => !there(s) && !seen.has(s)), none = missed.filter((s) => absent.has(s) || result[s] === "absent"), rest = missed.filter((s) => !none.includes(s));
+    await quiet(80, 300);
+    const missed = all.filter((s) => !there(s) && !seen.has(s)), none = missed.filter((s) => absent.has(s) || ["absent", "none"].includes(result[s])), rest = missed.filter((s) => !none.includes(s));
     none.forEach((s) => absent.add(s));
     f.note = [none.length && `Not found in this site's list: ${none.join(", ")}`, rest.length && `Please add yourself: ${rest.join(", ")}`].filter(Boolean).join(". ") || undefined;
     return missed.length < all.length || (rest.length ? "The form didn't accept your skills" : "None of your skills are in this site's list");
@@ -366,8 +391,8 @@ globalThis.__jobFormFiller ??= (() => {
     const right = () => +el.value === n && (!el.hasAttribute("aria-valuenow") || +el.getAttribute("aria-valuenow") === n);
     press(el);
     type(el, String(n));
-    await sleep(60);
-    if (!right()) { el.value = String(n - 1); key(el, "ArrowUp"); el.click(); await sleep(80); } // these boxes also count up with the arrow key
+    await until(right, 60);
+    if (!right()) { el.value = String(n - 1); key(el, "ArrowUp"); el.click(); await until(right, 80); } // these boxes also count up with the arrow key
     el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
     return +el.value === n;
   }
@@ -398,9 +423,8 @@ globalThis.__jobFormFiller ??= (() => {
       const count = () => scan().filter((f) => probe === M.classify(f.label, { id: f.el.id, name: f.el.name })?.key && partOf(f.el) !== (part === "job" ? "edu" : "job")).length;
       for (let n = count(); n < Math.min(want, 5) && hit; n = count()) {
         press(hit[0]);
-        for (let t = 0; t < 30 * slack() && count() <= n; t++) await sleep(100);
-        if (count() <= n) break;
-        await sleep(200);
+        if (!(await until(() => count() > n, 3000))) break;
+        await quiet(80, 200);
         hit = find();
       }
     }
@@ -425,7 +449,19 @@ globalThis.__jobFormFiller ??= (() => {
     return /^yyyy.mm.dd|^$/.test(p) || !/[dmy]{2}/.test(p) ? iso : null;
   };
 
+  // A program goes in under its own name, or else under the nearest one on the list that you allow, and you're told.
   async function fillOne(f, ans, k) {
+    if (k !== "field" || f.kind === "text") return putIn(f, ans, k);
+    const own = f.kind === "prompt" ? [ans.value] : M.wordings(ans.value, k);
+    let r;
+    for (const v of [...own, ...(ans.also || [])]) {
+      r = await putIn(f, { ...ans, value: v }, k);
+      if (r === true) { if (!own.includes(v)) f.note = `${own.at(-1)} isn't in this list, so I chose ${v}. Please check it`; return true; }
+      if (!/^No option clearly/.test(r)) return r;
+    }
+    return r;
+  }
+  async function putIn(f, ans, k) {
     const { el, els, kind } = f;
     if (kind === "prompt") return ans.yesno === undefined ? fillPrompt(f, ans, k) : "Left for you";
     if (kind === "date") return fillDate(f, ans);
@@ -433,16 +469,18 @@ globalThis.__jobFormFiller ??= (() => {
       const wantsDay = el.type === "date" || /\b[dj]{2}\b/i.test(el.placeholder);
       const day = (k === "startDate" || (ans.exact && wantsDay)) && String(ans.exact || ans.value).match(/^(\d{4})-(\d\d)-(\d\d)$/);
       let v = day ? dayFor(el, day) : ans.date ? dateFor(el, ans) : ans.yesno !== undefined ? (ans.yesno ? "Yes" : "No") : ans.value;
+      if (v === undefined) return "Not in your details yet";
       if (v === null) return "Needs an exact date";
       if (k === "salary" && (el.type === "number" || /numeric|numbers? only/i.test(f.label))) v = v.replace(/[^\d.]/g, "");
       if (el.type === "number" && !/^\d+(\.\d+)?$/.test(v)) return "Needs a number";
       if (k === "phone" && el.className.includes("iti")) v = v.replace(/^\+?1[\s.-]?(?=\(?\d{3})/, "");
       if (el.maxLength > 0 && v.length > el.maxLength) return `Your answer is longer than the ${el.maxLength} characters allowed`;
       type(el, v);
-      await sleep(30);
+      await breath();
       const digits = (s) => s.replace(/\D/g, "");
       const ok = el.value === v || (k === "phone" && digits(el.value).endsWith(digits(v).slice(-10)));
       if (!ok) { type(el, ""); return "The form didn't accept your saved answer"; }
+      f.want = el.value;
       el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
       el.blur();
       return true;
@@ -458,7 +496,7 @@ globalThis.__jobFormFiller ??= (() => {
     if (kind === "combo") return (await fillCombo(f, ans, k)) || "No option clearly matches your answer";
     if (kind === "checkbox" && k === "termLengths") {
       const want = String(ans.value).match(/\d+/g) || [], hits = f.opts.flatMap((o, i) => (want.includes(o.match(/\d+/)?.[0]) ? [i] : []));
-      for (const i of hits) if (!els[i].checked) { els[i].click(); await sleep(60); }
+      for (const i of hits) if (!els[i].checked) { els[i].click(); await until(() => els[i].checked, 60); }
       return hits.length ? hits.every((i) => els[i].checked) || "The form didn't accept the click" : "No option clearly matches your answer";
     }
     if (kind === "tick") { if (k !== "currentJob" || !ans.yesno) return "Left for you"; el.click(); return el.checked || "The form didn't accept the click"; }
@@ -466,13 +504,17 @@ globalThis.__jobFormFiller ??= (() => {
     if (i < 0) return "No option clearly matches your answer";
     const target = els[i];
     target.click();
-    await sleep(80);
-    if (!current(f)) { press(target.closest("[role=radio],[role=checkbox]") || target.closest("label") || target); await sleep(80); }
+    await breath();
+    if (!(await until(() => current(f), 80))) { press(target.closest("[role=radio],[role=checkbox]") || target.closest("label") || target); await until(() => current(f), 80); }
     return M.norm(current(f)) === M.norm(f.opts[i]) || "The form didn't accept the click";
   }
 
   // ---------- the run ----------
   async function run(opts) {
+    watchPage();
+    try { return await fillPage(opts); } finally { eye.disconnect(); wake.splice(0).forEach((f) => f()); }
+  }
+  async function fillPage(opts) {
     auto = opts?.auto ? opts : opts === "again" ? auto : null;
     // The browser keeps the extension's storage away from code running in a page, so the background part hands over just this.
     const store = await chrome.runtime.sendMessage({ type: "details" });
@@ -480,33 +522,77 @@ globalThis.__jobFormFiller ??= (() => {
     profile = store.profile || {}; resumes = store.resumes || []; saved = store.saved || []; useLayout(store.layout);
     if (!opts?.auto) absent = new Set();
     const mine = new Set(fields.filter((f) => f.state === "filled").map((f) => f.el));
+    await openSections();
     fields = scan();
     checked = null;
     const usable = fields.filter((f) => f.kind !== "file");
-    if (usable.length < 3 && isReview()) { if (!auto) await listBuilt(); checked = checkReview(); mark(); draw(); return { ...summary(), review: checked }; }
+    if (usable.length < 3 && isReview()) { checked = checkReview(); mark(); draw(); if (!auto) listBuilt().then(() => { if (checked) { checked = checkReview(); draw(); } }, () => {}); return { ...summary(), review: checked }; }
     // A page with a search box or a newsletter sign-up is not an application form.
     if (!auto && usable.length + (fields.length - usable.length) * 2 < 3) return 0;
-    let attached = "";
+    let attached = "", gave = 0;
+    short = "";
     await addEntries();
     fields = scan();
     if (auto?.resume && fields.some(isResumeField) && !holdsFile()) {
-      attached = attach(auto.resume);
-      await sleep(2500); // several sites read the file and fill in fields from it; wait, then correct and complete them
+      attached = auto.papers && needsPapers(auto.papers) ? await attachAll({ ...auto.resume, papers: auto.papers }) : await attach(auto.resume); gave = performance.now(); // the site can read it while the rest is filled in
+      await breath();
       fields = scan();
     }
-    if (fields.some(isResumeField) && !auto) { asking = null; await listBuilt(); }
+    if (!auto) listed = false; // the panel asks Job Radar for the list itself, so the form never waits for it
     // Some forms redraw themselves after an answer, which loses the ones around it, or add a new question. Go over them again.
     for (let i = 0; ; i++) {
-      const r = await finish(fields.filter((f) => f.kind !== "file"), mine, attached);
+      const r = await finish(fields.filter((f) => f.kind !== "file"), mine, attached, gave);
       const redrawn = fields.some((f) => f.kind !== "file" && (!f.el.isConnected || (f.lost && i === 0))) || scan().length > fields.length;
       if (!redrawn || i === 2) return r;
       fields.forEach((f) => f.state === "filled" && mine.add(f.el));
-      await sleep(600);
+      await quiet(150, 600);
       fields = scan();
     }
   }
 
-  async function finish(usable, mine, attached) {
+  // Several sites read the resume and write their own version over the boxes. Give them time to, and say if they are still at it.
+  const BUSY = /\b(analy[sz]ing|uploading|parsing|processing|reading|loading)\b[^.]{0,40}(\.\.\.|…|$)/i;
+  function reading() {
+    const f = fields.find(isResumeField), box = f?.el.isConnected && (f.el.closest("[class*=field i],[class*=upload i],[class*=resume i],[role=group],li") || f.el.parentElement);
+    return !!box && ([...box.querySelectorAll("[aria-busy=true],[role=progressbar],progress,[class*=spinner i],[class*=loading i]")].some(visible) || BUSY.test((box.innerText || "").slice(0, 400)));
+  }
+  async function resumeRead(gave) {
+    const from = gave + 1500 * slack();
+    await until(() => performance.now() >= from && !reading(), 6000);
+    await quiet(200, 800);
+  }
+
+  // The same answer, however the site spaces or punctuates it: (416) 555-0142 and 4165550142.
+  const alike = (a, b) => { const [x, y] = [a, b].map((s) => M.norm(s).replace(/[^\p{L}\p{N}]/gu, "")); return x === y || (/^\d{10,}$/.test(x) && /^\d{10,}$/.test(y) && x.slice(-10) === y.slice(-10)); };
+  // Is another pass worth it? Only when a question appeared since, or an answer you do have didn't go in.
+  const again = () => fields.some((f) => f.tried && f.state === "needs" && f.el.isConnected && !current(f)) || scan().length > fields.length;
+
+  // Parts of a form that are about something other than you and where you live. "Country" there is not your address.
+  const PLACE = ["country", "province", "city", "location", "postal", "street"], WHAT = [...PLACE, "school", "degree", "field", "company", "jobTitle", "start", "end", "startYear", "startMonth", "endYear", "endMonth"];
+  const ASIDE = /certificat|licen[cs]es?\b|designation|\bmobility\b|^languages?\b|language skills|\breferences?\b|\breferees?\b|awards?\b|publications?\b|emergency|volunteer/i;
+  function sectionOf(el) {
+    for (let x = el, i = 0; x && i < 24; x = x.parentElement || x.getRootNode().host, i++) {
+      if (!x.matches(".rcmFormSection,fieldset,section,[role=group],[role=region]")) continue;
+      const lead = x.querySelector(":scope > .rcmFormSectionTopBar,:scope > legend,:scope > h2,:scope > h3,:scope > h4,:scope > header,:scope > [class*=section-title],:scope > [class*=sectionTitle]"), name = byIds(x, "aria-labelledby") || text(lead);
+      if (!name || name.length > 60) continue;
+      if (ASIDE.test(name)) return { aside: name };
+      if (/^education|academic (background|history)/i.test(name)) return { part: "edu" };
+      if (/(work|employment|professional) (experience|history)|^experience\b/i.test(name)) return { part: "job" };
+    }
+    return {};
+  }
+  // Big application pages start with their sections closed. The site's own "Expand all" opens them; nothing is answered or sent.
+  async function openSections() {
+    const b = [...document.querySelectorAll("[id$=_expandAllSections],a,button,[role=button]")].find((x) => visible(x) && /^\W*(expand all( sections)?|tout d[ée]velopper|d[ée]velopper toutes? les sections)\W*$/i.test(x.textContent));
+    if (!b || (b.tagName === "A" && /^https?:/i.test(b.getAttribute("href") || ""))) return;
+    const boxes = () => [...document.querySelectorAll(CONTROL)].filter(visible).length, before = boxes();
+    b.click();
+    await until(() => boxes() > before, before > 6 ? 500 : 4000);
+    await quiet(100, 600);
+  }
+  const heading = () => [document.title, ...[...document.querySelectorAll("h1,h2,[class*=jobTitle]")].slice(0, 4).map((e) => e.textContent)].join(" ");
+
+  async function finish(usable, mine, attached, gave) {
     const count = {}, entries = {}, at = [scrollX, scrollY];
     let section = null;
     for (const f of usable) {
@@ -514,8 +600,10 @@ globalThis.__jobFormFiller ??= (() => {
       if (!el.isConnected) continue;
       const hit = M.classify(f.label, { name: el.name, id: el.id, type: el.type, autocomplete: el.autocomplete });
       f.key = hit?.key;
-      const part = partOf(el);
+      const around = WHAT.includes(f.key) ? sectionOf(el) : {}, part = partOf(el) || around.part;
       if (part) section = part;
+      if (part === "edu" && f.key === "country") f.key = hit.key = "schoolCountry"; // where the school is, not where you live
+      const elsewhere = around.aside ? `This part is about ${around.aside.replace(/\s*[*✱]\s*/g, "").toLowerCase()}, so I left it` : part && PLACE.includes(f.key) && !(part === "job" && ["location", "city"].includes(f.key)) ? `This asks where the ${part === "edu" ? "school" : "job"} was` : "";
       if (part === "job" && ["location", "city"].includes(f.key)) f.key = hit.key = "jobLocation"; // where that job was, not where you live
       if (["school", "degree", "field"].includes(f.key)) section = "edu";
       if (["jobTitle", "company"].includes(f.key)) section = "job";
@@ -531,16 +619,20 @@ globalThis.__jobFormFiller ??= (() => {
       if (f.key === "secret") { f.state = "needs"; f.why = "Private, so always left for you"; continue; }
       if (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")) { f.state = f.required || f.key === "promise" ? "needs" : "optional"; f.why = "Yours to read and agree to"; continue; }
       if (hit?.key === "currentJob" && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
+      if (elsewhere) { f.state = f.required ? "needs" : "optional"; f.why = elsewhere; continue; }
       const past = M.findSaved(f.label, saved);
-      const ans = past ? { value: past.a } : hit ? M.answer(hit, profile, { n, section, label: f.label, country: auto?.country, places: auto?.places, title: `${document.title} ${location.hostname} ${location.pathname}` }) : { why: "No saved answer for this question" };
+      const ans = past ? { value: past.a } : hit ? M.answer(hit, profile, { n, section, label: f.label, country: auto?.country, places: auto?.places, heading: f.key === "prefLocations" ? heading() : "", title: `${document.title} ${location.hostname} ${location.pathname}` }) : { why: "No saved answer for this question" };
       if (more && !ans.list) { f.state = "had"; continue; }
       if (ans.why) { f.state = f.required ? "needs" : "optional"; f.why = ans.why; continue; }
       let r;
       try { r = await fillOne(f, ans, past ? null : f.key); } catch (e) { r = "Couldn't fill this one"; console.warn("Job Form Filler:", f.label, e); }
-      if (r === true || more) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; }
+      if (r === true || more) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; f.tried = !/^(No option clearly|Left for you|Needs an? |Your answer is longer)/.test(r); }
     }
     document.activeElement?.blur?.();
-    await sleep(250);
+    if (gave) await resumeRead(gave);
+    await quiet(150, 400);
+    // The site's own reading of the resume may have replaced an answer: put yours back.
+    for (const f of usable) if (gave && f.state === "filled" && f.want && f.el.isConnected && current(f) && !alike(f.el.value, f.want)) { type(f.el, f.want); await breath(); if (!alike(f.el.value, f.want)) f.note = "The site changed this from your answer, so please check it"; }
     // Some forms wipe an answer a moment later, so look again before calling it filled.
     for (const f of usable) if (f.state === "filled" && f.el.isConnected && !current(f)) { f.lost = true; f.state = f.required ? "needs" : "optional"; f.why = "The form cleared this, so please enter it yourself"; }
     scrollTo(...at);
@@ -549,17 +641,20 @@ globalThis.__jobFormFiller ??= (() => {
     return summary();
   }
 
-  const holdsFile = () => scan().some((f) => isResumeField(f) && f.el.files?.length) || (auto?.resume && document.body.innerText.includes(auto.resume.name));
+  const slotFile = (f) => (f.slot ? f.el.querySelector("[id$=_attachDownloadLabelLink]")?.textContent.trim() || "" : ""), holds = (f) => !!(f.el.files?.length || slotFile(f));
+  const ownNames = () => [auto?.resume?.name, auto?.papers?.name].filter(Boolean);
+  // A drawn box can show the resume from your last application there, so only this job's own file counts.
+  const holdsFile = () => scan().some((f) => isResumeField(f) && !f.slot && f.el.files?.length) || ownNames().some((n) => document.body.innerText.includes(n));
   // "Resume, Cover Letter and Transcript" in one box: the resume goes in, and you're told about the rest.
-  const extras = () => { const f = fields.find(isResumeField); const m = f && [...new Set((f.label.toLowerCase().match(/cover letter|lettre de motivation|transcript/g) || []))]; const n = f ? Math.max(f.el.files?.length || 0, document.querySelectorAll("[data-automation-id=file-upload-item]").length) : 0; return m?.length && n < 2 ? m.join(" and ") : ""; };
+  const extras = () => { if (ownNames()[1] && document.body.innerText.includes(ownNames()[1])) return ""; const f = fields.find(isResumeField); const m = f && [...new Set((f.label.toLowerCase().match(/cover letter|lettre de motivation|transcript/g) || []))]; const n = f ? Math.max(f.el.files?.length || 0, document.querySelectorAll("[data-automation-id=file-upload-item]").length) : 0; return m?.length && n < 2 ? m.join(" and ") : ""; };
   const pageName = () => { const step = document.querySelector("[data-automation-id=progressBarActiveStep]"); const t = step ? text(step).replace(/^current step \d+ of \d+/i, "").trim() : [...document.querySelectorAll("h2,h1")].filter(visible).map(text).find(Boolean); return (t || document.title).slice(0, 60); };
-  // A required file box counts as "needs you" until it holds something: a transcript or cover letter is never attached for you.
+  // A required file box counts as "needs you" until it holds something.
   const plain = (f) => (f.label || "Unlabelled field").replace(/\s*[*✱]\s*/g, " ").trim().slice(0, 90);
   function summary() {
     const waiting = fields.filter((f) => f.state === "needs" && f.el.isConnected && !(["secret", "promise"].includes(f.key) ? f.kind === "tick" && f.el.checked : current(f)));
-    const files = fields.filter((f) => f.kind === "file" && f.required && f.el.isConnected && !f.el.files?.length && !(isResumeField(f) && holdsFile()));
+    const files = fields.filter((f) => f.kind === "file" && f.required && f.el.isConnected && !holds(f) && !(isResumeField(f) && holdsFile()));
     return { fields: fields.length, filled: fields.filter((f) => f.state === "filled").length, needs: [...waiting, ...files].map(plain),
-      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), page: pageName(), covered: document.hidden,
+      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), short, page: pageName(), covered: document.hidden,
       // For the record of each form: the questions and why they were left, never an answer.
       left: [...fields.filter((f) => ["needs", "optional"].includes(f.state) && f.label && f.el.isConnected && !current(f)), ...files].map((f) => ({ q: plain(f), why: f.why || (f.kind === "file" ? "A file only you can add" : ""), must: f.state === "needs" || f.kind === "file" })).concat(fields.filter((f) => f.note).map((f) => ({ q: plain(f), why: f.note }))).slice(0, 40) };
   }
@@ -580,20 +675,34 @@ globalThis.__jobFormFiller ??= (() => {
     listError = r?.error || "";
     const kept = resumes.filter((x) => !(r?.value || []).some((y) => x.job && (y.id === x.doc || y.name === x.name))), all = [...kept, ...(r?.value || []).map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, title: y.title, at: y.at, label: [y.company, y.title].filter(Boolean).join(", ") }))];
     const page = `${document.title} ${location.hostname} ${location.pathname} ${[...document.querySelectorAll("h1,h2")].slice(0, 4).map((e) => e.textContent).join(" ")}`;
-    resumes = all.map((x, i) => [M.fitsPage(x, page), i, Object.assign(x, { here: false })]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([fit, , x]) => Object.assign(x, { here: fit > 0 }));
+    const whole = (document.body.innerText || "").slice(0, 60000);
+    resumes = all.map((x, i) => [M.fitsPage(x, page, whole), i, Object.assign(x, { here: false })]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([fit, , x]) => Object.assign(x, { here: fit > 0 }));
     listed = true;
   }
   // Brings the file over from Job Radar when it isn't in this browser yet. Returns what went wrong, or nothing.
   async function fetchFile(x) {
-    if (!x.data) {
-      const r = await chrome.runtime.sendMessage({ type: "resume", id: x.doc }).catch((e) => ({ error: e.message }));
+    if (!x.data) { // a file made just now already has its content
+      const r = await chrome.runtime.sendMessage({ type: "resume", id: x.doc, name: x.name }).catch((e) => ({ error: e.message }));
       if (!r?.value) return `I couldn't get that resume. ${r?.error || ""}`;
       x.data = r.value;
     }
     return "";
   }
   const bytesOf = (x) => Uint8Array.from(atob(x.data), (c) => c.charCodeAt(0));
-  const attachPicked = async (x) => (await fetchFile(x)) || attach(x);
+  // Some sites draw the whole form again after an upload. Follow each question to its new box, and fill again only if answers were lost.
+  async function afterUpload(said) {
+    if (auto || !fields.some((f) => f.state === "filled" && !f.el.isConnected)) return said; // an apply run fills after it uploads
+    await quiet(150, 800);
+    const now = scan(), used = new Set();
+    for (const f of fields) {
+      const n = now.find((x) => !used.has(x) && x.kind === f.kind && x.label === f.label);
+      if (n) { used.add(n); Object.assign(f, { el: n.el, els: n.els, opts: n.opts ?? f.opts, slot: n.slot }); }
+    }
+    if (!fields.some((f) => f.state === "filled" && (!f.el.isConnected || !current(f)))) { mark(); return said; }
+    await run("again");
+    return `${said} The site cleared the form after the upload, so I filled it again.`;
+  }
+  const attachPicked = async (x) => (await fetchFile(x)) || afterUpload(await attach(x));
   // For a site whose upload box I can't reach: a copy on your computer, to add yourself.
   async function download(x) {
     const wrong = await fetchFile(x);
@@ -603,15 +712,79 @@ globalThis.__jobFormFiller ??= (() => {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     return `Saved ${x.name} to your downloads.`;
   }
-  function attach(resume) {
-    const all = scan().filter((f) => f.kind === "file"), f = all.find((x) => x.el.isConnected && isResumeField(x));
-    if (!f) return "I couldn't find the resume box. Press Download, then add the file yourself.";
-    const dt = new DataTransfer();
-    dt.items.add(new File([bytesOf(resume)], resume.name, { type: resume.type }));
-    f.el.files = dt.files;
-    fire(f.el, "input", "change");
-    return f.el.files.length ? `Attached ${resume.name}. Check that the page shows it.` : "The page didn't take the file. Please add it yourself.";
+  const LETTER = /cover(ing)? letter|lettre de (motivation|pr[ée]sentation)/i, TRANSCRIPT = /transcript|relev[ée]s? de notes/i;
+  const boxFor = (what) => scan().find((f) => f.kind === "file" && f.el.isConnected && (what === "resume" ? isResumeField(f) : !isResumeField(f) && (what === "letter" ? LETTER : TRANSCRIPT).test(f.label)));
+  const attach = (x) => put("resume", x);
+  // Puts a file in the box for a resume, letter or transcript. A box that already holds something is never emptied: that would delete your file on the site.
+  async function put(what, file) {
+    const f = boxFor(what), name = what === "letter" ? "cover letter" : what;
+    if (!f) return `I couldn't find the ${name} box. Press Download, then add the file yourself.`;
+    const dt = new DataTransfer(), ok = `Attached ${file.name}. Check that the page shows it.`, no = "The page didn't take the file. Please add it yourself.";
+    dt.items.add(new File([bytesOf(file)], file.name, { type: file.type || "application/pdf" }));
+    const give = (el) => { el.files = dt.files; const n = el.files.length; fire(el, "input", "change"); return n; };
+    if (!f.slot) return give(f.el) ? ok : no;
+    const old = slotFile(f);
+    if (old === file.name) return ok;
+    if (old) return `The ${name} box already holds ${old}. Remove it on the page, then press Attach.`;
+    const inputs = () => [...document.querySelectorAll("input[type=file]")], had = new Set(inputs());
+    (f.el.querySelector("[id$=_attachIcon],.addAttachments") || f.el.querySelector("button,[role=button]"))?.click();
+    const input = await until(() => inputs().find((x) => !had.has(x)), 4000);
+    if (!input) return `I couldn't open the ${name} box. Press Download, then add the file yourself.`;
+    give(input);
+    await until(() => { const now = boxFor(what); return now && slotFile(now) === file.name; }, 30000);
+    const now = boxFor(what);
+    return now && slotFile(now) === file.name ? ok : no;
   }
+
+  // ---------- the cover letter and transcript a posting asks for ----------
+  let short = ""; // what an apply run couldn't add, for you to do
+  const needsPapers = (p) => !!(p?.asks && (p.asks.letter || p.asks.transcript));
+  const paperNames = (p) => [p.asks.letter && "cover letter", p.asks.transcript && "transcript"].filter(Boolean).join(" and ");
+  const ask = (m) => chrome.runtime.sendMessage(m).catch((e) => ({ error: e.message, cut: true }));
+  // Uses the letter Job Radar already has, or has it write one. If the browser stops waiting, the letter is still being written, so look again.
+  async function getLetter(x) {
+    if (x.papers.letter) return "";
+    const r = await ask({ type: "letter", id: x.doc });
+    if (r?.value) { x.papers.letter = r.value; return ""; }
+    for (let i = 0; r?.cut && i < 12; i++) { await sleep(5000); const p = await ask({ type: "papers", id: x.doc }); if (p?.value?.letter) { x.papers = p.value; return ""; } }
+    return r?.error || "The cover letter took too long.";
+  }
+  async function getPaper(x, parts, name) {
+    const r = await ask({ type: "paper", id: x.doc, parts: parts.join(",") });
+    if (!r?.value) throw new Error(`I couldn't get your ${parts.map((p) => (p === "letter" ? "cover letter" : p)).join(", ")}. ${r?.error || ""}`);
+    return { name, type: "application/pdf", data: r.value };
+  }
+  // What is missing before the papers can be put together, or nothing.
+  async function ready(x) {
+    const { asks, transcript } = x.papers;
+    if (asks.transcript && transcript !== "ready") return transcript === "off" ? "This job asks for your transcript. Switch it on in Job Radar, under Settings, Extension, then try again." : "This job asks for your transcript. Add it as a PDF on Job Radar's Documents page, then try again.";
+    return asks.letter ? getLetter(x) : "";
+  }
+  // One PDF when the posting wants one. Otherwise each paper goes in its own box, and any without a box joins the resume.
+  function split(p) {
+    const asked = ["letter", "transcript"].filter((k) => p.asks[k]), own = p.asks.one ? [] : asked.filter((k) => boxFor(k));
+    return { own, joined: ["letter", "resume", "transcript"].filter((k) => k === "resume" || (asked.includes(k) && !own.includes(k))) };
+  }
+  async function attachAll(x) {
+    const stop = (why) => { short = why; return why; };
+    if (!boxFor("resume")) return stop("I couldn't find the resume box. Press Download, then add the file yourself.");
+    const wrong = await ready(x);
+    if (wrong) { stop(wrong); return auto ? `${wrong} ${await attach(x)}` : wrong; } // an apply run still adds the resume, and stops for you
+    try {
+      const { own, joined } = split(x.papers), said = [], files = [["resume", joined.length > 1 ? await getPaper(x, joined, x.papers.name) : (await fetchFile(x)) ? null : x]];
+      for (const k of own) files.push([k, await getPaper(x, [k], k === "letter" ? x.papers.letter.name : "Transcript.pdf")]);
+      if (!files[0][1]) return stop("I couldn't get that resume.");
+      for (const [k, file] of files) { const r = await put(k, file); said.push(r); if (!/^Attached/.test(r)) stop(r); }
+      if (x.papers.asks.letter) said.push("Read the cover letter before you submit.");
+      return afterUpload(said.join(" "));
+    } catch (e) { return stop(e.message); }
+  }
+  async function downloadAll(x) {
+    const wrong = await ready(x);
+    if (wrong) return wrong;
+    return download(await getPaper(x, ["letter", "resume", "transcript"].filter((k) => k === "resume" || x.papers.asks[k]), x.papers.name));
+  }
+  const downloadLetter = async (x) => (await getLetter(x)) || download(await getPaper(x, ["letter"], x.papers.letter.name));
 
   // ---------- the review page ----------
   const REVIEW = /^review( and submit| & submit|( (my|your|the))? (application|information|details|answers))?\W*$/i;
@@ -647,7 +820,7 @@ globalThis.__jobFormFiller ??= (() => {
     for (const s of (profile.education || []).slice(0, 5)) look(s.school, s.school, M.wordings(s.school || "", "school").some(has));
     for (const e of (profile.experience || []).filter((x) => x.isJob).slice(0, 5)) look(e.company, e.company);
     const file = lines.join("\n").match(/[^\n/\\]{1,90}\.(pdf|docx?)\b/i)?.[0].trim();
-    if (auto?.resume) { if (has(auto.resume.name)) ok.push(`Resume: ${auto.resume.name}`); else if (file) wrong.push({ q: "Resume", why: `The page shows ${file}, not ${auto.resume.name}` }); else missing.push(`Resume ${auto.resume.name}`); }
+    if (auto?.resume) { const own = ownNames().find(has); if (own) ok.push(`Resume: ${own}`); else if (file) wrong.push({ q: "Resume", why: `The page shows ${file}, not ${auto.resume.name}` }); else missing.push(`Resume ${auto.resume.name}`); }
     else if (file) {
       const of = resumes.filter((r) => r.company && has(r.name));
       if (of.length && !of.some((r) => r.here)) wrong.push({ q: "Resume", why: `${of[0].name} was built for ${of[0].company}. Is that the right one?` }); else ok.push(`Resume: ${file}`);
@@ -751,13 +924,23 @@ globalThis.__jobFormFiller ??= (() => {
   const settings = () => h("button", { className: "b", textContent: "My details", onclick: () => chrome.runtime.sendMessage("open-profile") });
 
   // Find any resume you have, by company, job title or file name. Before you type, it shows the ones for this page's company.
+  let live = null; // the list on screen now: a redraw replaces it while a file is still on its way
   function finder() {
     const box = scan().some(isResumeField), out = h("ul"), note = h("small"), said = h("p");
     const find = h("input", { type: "search", value: typed, placeholder: "Company, job title or file name", ariaLabel: "Search your resumes", autocomplete: "off" });
     said.setAttribute("role", "status"); note.setAttribute("role", "status");
-    const doing = (work, x, text) => async (e) => { const b = e.currentTarget; b.disabled = true; said.textContent = text; said.textContent = await work(x).catch((err) => err.message); b.disabled = false; };
+    const doing = (work, x, text) => async (e) => { const b = e.currentTarget; b.disabled = true; said.textContent = text; const end = await work(x).catch((err) => err.message); live.show(); live.said.textContent = end; b.disabled = false; };
     const item = (x) => h("li", {}, h("div", { className: "it" }, x.label || x.name, h("small", { textContent: [x.here ? "Built for this company" : "", x.at ? `made ${new Date(x.at).toLocaleDateString([], { month: "short", day: "numeric" })}` : "", x.label ? x.name : "Your own file"].filter(Boolean).join(" · ") }),
-      h("div", { className: "row tight" }, ...(box ? [h("button", { className: "b", textContent: "Attach", ariaLabel: `Attach ${x.label || x.name}`, onclick: doing(attachPicked, x, "Attaching…") })] : []), h("button", { className: "b", textContent: "Download", ariaLabel: `Download ${x.label || x.name}`, onclick: doing(download, x, "Getting the file…") }))));
+      ...(needsPapers(x.papers) ? papersRow(x) : []),
+      h("div", { className: "row tight" }, ...(box ? [h("button", { className: "b", textContent: needsPapers(x.papers) ? "Attach resume only" : "Attach", ariaLabel: `Attach ${x.label || x.name}`, onclick: doing(attachPicked, x, "Attaching…") })] : []), h("button", { className: "b", textContent: needsPapers(x.papers) ? "Download resume" : "Download", ariaLabel: `Download ${x.label || x.name}`, onclick: doing(download, x, "Getting the file…") }))));
+    // The posting asks for more than a resume.
+    const papersRow = (x) => {
+      const p = x.papers, all = p.asks.one ? "all in one PDF" : "all of them", busy = p.asks.letter && !p.letter ? "Writing the cover letter. This takes up to a minute…" : "Getting the files…";
+      return [h("p", { textContent: `This job asks for your ${paperNames(p)}${p.asks.one ? ", with the resume in one PDF" : ""}.${p.asks.transcript && p.transcript === "off" ? " Your transcript is switched off for me: turn it on in Job Radar, under Settings, Extension." : p.asks.transcript && p.transcript === "none" ? " Add your transcript as a PDF on Job Radar's Documents page first." : ""}` }),
+        h("div", { className: "row tight" }, ...(box ? [h("button", { className: "b go", textContent: `Attach ${all}`, onclick: doing(attachAll, x, busy) })] : []), h("button", { className: "b", textContent: `Download ${all}`, onclick: doing(downloadAll, x, busy) }),
+          ...(p.asks.letter ? [h("button", { className: "b", textContent: "Read the letter", onclick: doing(downloadLetter, x, busy) })] : []))];
+    };
+    const learn = () => { for (const x of resumes.filter((y) => y.here && y.doc).slice(0, 2)) if (!x.looked) { x.looked = true; ask({ type: "papers", id: x.doc }).then((r) => { if (r?.value) { x.papers = r.value; live.show(); } }); } };
     const show = () => {
       typed = find.value;
       const q = typed.trim(), here = resumes.filter((x) => x.here), hits = q ? M.searchResumes(resumes, q) : here.length ? here : resumes, most = q ? 8 : 3;
@@ -767,9 +950,11 @@ globalThis.__jobFormFiller ??= (() => {
         + (listError ? ` The list from Job Radar is missing: ${listError}` : "");
     };
     find.oninput = show;
+    live = { said, show };
     if (!listed && !asking) asking = listBuilt().catch((e) => { listError = e.message; }).finally(() => { asking = null; });
-    asking?.then(show);
+    asking?.then(() => { show(); learn(); });
     show();
+    if (listed) learn();
     return [h("h3", { textContent: "Resume" }), find, note, out, said, h("small", { textContent: box ? `Attach may send the file to ${location.hostname} straight away.` : "I can't see a resume box on this page. Download the file and add it yourself, or press the icon again once the box shows." })];
   }
 
@@ -783,8 +968,9 @@ globalThis.__jobFormFiller ??= (() => {
     else kids.push(...finder()); // on a page you opened yourself, picking the resume comes first
     if (needs.length) kids.push(h("h3", { textContent: "Needs you" }), list(needs));
     const noted = fields.filter((f) => f.note && f.state === "filled").map((f) => ({ ...f, why: f.note }));
+    if (auto?.papers?.letter && auto.papers.asks.letter) kids.push(h("p", { textContent: "The cover letter was written for this job. Read it before you submit." }));
     if (extras()) kids.push(h("p", { textContent: `This box also asks for your ${extras()}. Please add that yourself.` }));
-    if (noted.length) kids.push(h("h3", { textContent: "Partly filled" }), list(noted));
+    if (noted.length) kids.push(h("h3", { textContent: "Filled, but please check" }), list(noted));
     if (opt.length) kids.push(h("h3", { textContent: "Optional, left blank" }), list(opt));
     if (auto) kids.push(...finder());
     const status = h("p", { textContent: message });
@@ -810,5 +996,5 @@ globalThis.__jobFormFiller ??= (() => {
   const showError = (why) => mount(head("Something on this page stopped me"), h("p", { textContent: "Nothing was submitted. Please fill this page yourself." }), h("p", { textContent: `What went wrong: ${why}` }), settings());
   const showNote = (title, message) => mount(head(title), h("p", { textContent: message }), settings());
   const last = () => { if (auto) { auto.last = true; draw(); } };
-  return { run, isReview, summary, last, showEmpty, showError, showNote };
+  return { run, again, isReview, summary, last, showEmpty, showError, showNote };
 })();

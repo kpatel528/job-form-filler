@@ -1,0 +1,72 @@
+<!doctype html><meta charset="utf-8"><title>Speed test</title><style>body{font:14px system-ui;margin:12px}iframe{width:1100px;height:800px;border:1px solid #999}</style>
+<h1>Speed test</h1><p>Serve the extension's folder, open this page and keep it in view, then run <code>await bench.all("/")</code> in the console. Put another version in a folder and pass its path to compare.</p><div id="out"></div>
+<script>
+// Times the extension on made-up pages. Nothing leaves this computer.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms)), out = document.querySelector("#out"), mid = (a) => [...a].sort((x, y) => x - y)[a.length >> 1], sum = (a) => a.reduce((x, y) => x + y, 0);
+window.bench = {
+  frame() { const f = document.createElement("iframe"); out.prepend(f); return f; },
+  source: async (f) => { const k = bench.base + f; return ((bench.cache ??= {})[k] ??= await (await fetch(k, { cache: "no-store" })).text()); },
+  async load(url) { const f = bench.frame(); await new Promise((r) => { f.onload = r; f.src = url; }); return f.contentWindow; },
+  async use(base) { bench.base = base; bench.slim = /noFiles/.test(await bench.source("background.js")); out.replaceChildren(); },
+  // One long form, filled by a click on the icon.
+  async form() {
+    const s = await import("./stub.js"), w = await bench.load("apply.html?all=1");
+    w.chrome = { runtime: { sendMessage: s.background } };
+    let first = 0, long = 0; new w.PerformanceObserver((l) => l.getEntries().forEach((e) => (long += e.duration))).observe({ type: "longtask" });
+    const src = [await bench.source("lib/match.js"), await bench.source("fill.js")], t = performance.now();
+    w.document.addEventListener("input", () => { first ||= performance.now() - t; }, true);
+    src.forEach((x) => w.eval(x));
+    const r = await w.__jobFormFiller.run(), ms = performance.now() - t;
+    await wait(1200);
+    return { ms, first, long, filled: r.filled, needs: r.needs, values: JSON.stringify(w.values), look: await bench.lookCost(w) };
+  },
+  async lookCost(w) { w.eval(await bench.source("lib/page.js")); const t = []; for (let i = 0; i < 7; i++) { const a = performance.now(); (w.__jrPage.glance || w.__jrPage.look)(); t.push(performance.now() - a); } return mid(t); },
+  async queue() {
+    const html = (await bench.source("queue.html")).replace("<head>", `<head><base href="${location.origin}${bench.base}">`).replace('<script type="module" src="queue.js">', `<script type="module" src="${location.origin}/tests/bench/stub.js?${Math.random()}"></` + 'script><script type="module" src="queue.js">');
+    const f = bench.frame(), t = performance.now(); f.srcdoc = html;
+    while (!f.contentDocument?.querySelector("#list .tag")) await wait(5);
+    return [f.contentWindow, performance.now() - t];
+  },
+  // The list of 893 jobs: opening it, typing in its search, ticking a job.
+  async list() {
+    bench.kept = null;
+    const [, open] = await bench.queue();
+    await wait(1200);
+    out.replaceChildren();
+    const [w, again] = await bench.queue(); // opened a second time, as on any other day
+    await wait(2500);
+    const d = w.document, find = d.querySelector("#find"), type = [], tick = [];
+    const paint = async (act) => { const t = performance.now(); act(); d.body.offsetHeight; const ms = performance.now() - t; await wait(250); return ms; };
+    for (const v of ["d", "da", "dat", "data", "data a", ""]) type.push(await paint(() => { find.value = v; find.dispatchEvent(new w.Event("input")); }));
+    for (let i = 0; i < 5; i++) tick.push(await paint(() => d.querySelectorAll("#list input")[i].click()));
+    return { open, again, type: mid(type), tick: mid(tick), rows: d.querySelectorAll("#list li").length };
+  },
+  // A whole application: open the job, press Apply, fill three pages, stop at the review page.
+  async run() {
+    bench.kept = null;
+    const [w] = await bench.queue(), d = w.document, before = out.childElementCount; bench.calls = 0;
+    let long = 0; const po = new w.PerformanceObserver((l) => l.getEntries().forEach((e) => (long += e.duration))); po.observe({ type: "longtask" });
+    d.querySelector("#list input").click();
+    const t = performance.now(), log = []; let last = "", now = "";
+    d.querySelector("#start").click();
+    while (performance.now() - t < 90000) { now = d.querySelector("#now").textContent; if (now !== last) log.push([Math.round(performance.now() - t), (last = now)]); if (d.querySelector("#ready li,#needs li")) break; await wait(10); }
+    const ms = performance.now() - t, tab = [...document.querySelectorAll("iframe")].find((f) => /apply\.html/.test(f.src))?.contentWindow;
+    return { ms, ok: !!d.querySelector("#ready li"), note: d.querySelector("#ready small,#needs small")?.textContent, long, calls: bench.calls, submitted: !!tab?.submitted, presses: tab?.presses, values: JSON.stringify(tab?.values), log };
+  },
+  async skills() { const w = await bench.load(`${bench.base}tests/pages/skills.html`); const t = performance.now(), r = await w.go(); return { ms: performance.now() - t, chosen: r.chosen.length, wrong: r.log.filter((x) => /UNTICKED|cancelled/.test(x)).length }; },
+  // Everything, three times over. Watch bench.result.
+  async all(base, times = 3) {
+    const r = (bench.result = { base, hidden: document.hidden, run: [], form: [], first: [], look: [], open: [], again: [], type: [], tick: [], skills: [], bad: [] });
+    await bench.use(base);
+    for (let i = 0; i < times; i++) {
+      const a = await bench.run(); r.run.push(a.ms); r.calls = a.calls; r.log = a.log; if (!a.ok || a.submitted) r.bad.push(a.note); r.runValues = a.values; out.replaceChildren();
+      const f = await bench.form(); r.form.push(f.ms); r.first.push(f.first); r.look.push(f.look); r.formValues = f.values; r.filled = f.filled; out.replaceChildren();
+      const l = await bench.list(); for (const k of ["open", "again", "type", "tick"]) r[k].push(l[k]); out.replaceChildren();
+      const s = await bench.skills(); r.skills.push(s.ms); r.chosen = s.chosen; if (s.wrong) r.bad.push(`${s.wrong} skills went wrong`); out.replaceChildren();
+      r.hidden ||= document.hidden;
+    }
+    r.done = Object.fromEntries(["run", "form", "first", "look", "open", "again", "type", "tick", "skills"].map((k) => [k, Math.round(mid(r[k]) * 10) / 10]));
+    return r;
+  },
+};
+</script>

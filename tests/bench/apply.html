@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Data Analyst Intern - Birch Labs</title>
+<!-- A made-up application in the style of the big application systems: deep markup, searchable lists that load late, a resume box that is
+     read by the site, and pages that arrive a moment after Next. ?all=1 puts every question on one page.
+     ?hard=1 is a difficult site: it reads the resume and writes its own guesses over your answers, and it saves slowly after Next. -->
+<style>body{font:15px sans-serif;margin:0}main{max-width:760px;margin:20px auto}.field-wrapper{margin:10px 0}.select__control{border:1px solid #999;padding:6px;width:320px;position:relative}.select__menu{border:1px solid #aaa;width:330px;max-height:200px;overflow:auto}.select__option{padding:5px}input,select,textarea{padding:5px}.junk span{display:inline-block;width:6px;height:6px}</style>
+<header class="junk"></header><main><h1>Data Analyst Intern</h1><div id="app">Loading</div></main><footer class="junk"></footer>
+<script>
+const Q = new URLSearchParams(location.search), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+for (const j of document.querySelectorAll(".junk")) j.innerHTML = "<div><div><p><a href='#x'>About</a> <span></span><span></span></p></div></div>".repeat(150); // the size of an ordinary careers page
+const YN = ["Yes", "No"], CITIES = ["Toronto, Ontario, Canada", "Toronto, Ohio, United States", "Torontoville, Quebec, Canada"];
+const PAGES = [
+  [["text", "First name *"], ["text", "Last name *"], ["text", "Email *", "email"], ["text", "Phone *", "tel"], ["text", "Address *"], ["text", "City *"], ["select", "Province *", ["Alberta", "British Columbia", "Ontario", "Quebec"]], ["text", "Postal code *"], ["combo", "Country *", ["Canada", "India", "Mexico", "United States"]], ["remote", "Location (City) *", CITIES], ["text", "LinkedIn URL"], ["text", "GitHub URL"], ["text", "Website"], ["file", "Resume/CV *"]],
+  [["text", "School *"], ["combo", "Degree *", ["Associate's Degree", "Bachelor's Degree", "Master's Degree"]], ["text", "Field of study *"], ["radio", "Are you legally entitled to work in Canada? *", YN], ["radio", "Will you now or in the future require sponsorship to work in Canada? *", YN], ["radio", "Are you at least 18 years of age? *", YN], ["radio", "Are you willing to relocate? *", YN], ["combo", "Have you previously worked for this company? *", YN], ["combo", "Are you legally authorized to work in Canada? *", YN], ["combo", "Are you 18 years of age or older? *", YN], ["select", "Are you open to relocation? *", YN]],
+  [["combo", "Gender", ["Male", "Female", "Prefer not to say"]], ["combo", "Race", ["Asian", "White", "Prefer not to say"]], ["combo", "Veteran status", ["I am a veteran", "I am not a veteran", "Prefer not to say"]], ["combo", "Disability status", ["Yes", "No", "Prefer not to say"]]],
+];
+const E = (t, p = {}, ...k) => { const e = Object.assign(document.createElement(t), p); e.append(...k); return e; };
+let n = 0; window.values = {}; window.presses = 0;
+function field([kind, label, a]) {
+  const id = "q" + ++n, wrap = (...k) => E("div", { className: "field-wrapper" }, E("div", { className: "inner" }, E("div", { className: "row" }, ...k)));
+  const lab = E("label", { htmlFor: id, textContent: label, id: id + "l" }), must = /\*/.test(label), save = (v) => { values[label] = v; };
+  if (kind === "text") return wrap(lab, E("input", { id, name: id, type: a || "text", required: must, oninput: (e) => save(e.target.value) }));
+  if (kind === "file") return wrap(lab, E("input", { id, name: "resume", type: "file", required: must, onchange: async (e) => { save(e.target.files[0]?.name); const w = document.querySelector("#resume-note"); if (Q.get("hard")) { w.textContent = "Analyzing resume..."; await wait(2600); for (const [k, v] of [["First name *", "ASHA R"], ["Phone *", "+1 (416) 555-0142"], ["City *", "Mumbai"]]) { const b = document.querySelector(`#${CSS.escape([...document.querySelectorAll("label")].find((l) => l.textContent === k)?.htmlFor || "none")}`); if (b) { b.value = v; save.call(null, values["Resume/CV *"]); values[k] = v; } } } else await wait(700); if (w) w.textContent = "Resume read"; } }), E("p", { id: "resume-note" }));
+  if (kind === "select") { const s = E("select", { id, name: id, required: must, onchange: () => save(s.value) }, E("option", { value: "", textContent: "Select..." }), ...a.map((o) => E("option", { value: o, textContent: o }))); return wrap(lab, s); }
+  if (kind === "radio") return wrap(E("fieldset", {}, E("legend", { textContent: label }), ...a.map((o) => E("label", {}, E("input", { type: "radio", name: id, value: o, required: must, onchange: () => save(o) }), o))));
+  // A searchable list like react-select's: opens a moment after the press, and "remote" ones ask a server as you type.
+  const box = E("input", { id, autocomplete: "off" }), shown = E("div", { className: "select__value" }), ctl = E("div", { className: "select__control" }, shown, box), menu = E("div", { id: id + "m", className: "select__menu", hidden: true });
+  menu.setAttribute("role", "listbox"); box.setAttribute("role", "combobox"); box.setAttribute("aria-controls", id + "m"); if (must) box.setAttribute("aria-required", "true");
+  let ask = 0;
+  const open = (list) => { menu.hidden = false; menu.replaceChildren(...list.map((o) => { const x = E("div", { className: "select__option", textContent: o, onclick: async () => { await wait(20); shown.replaceChildren(E("div", { className: "select__single-value", textContent: o })); box.value = ""; menu.hidden = true; save(o); } }); x.setAttribute("role", "option"); return x; })); };
+  box.onmousedown = async () => { await wait(40); if (kind === "combo") open(a); };
+  box.oninput = async () => { const mine = ++ask, q = box.value.toLowerCase(); if (!q) return; if (kind === "combo") return open(a.filter((o) => o.toLowerCase().includes(q))); await wait(350); if (mine === ask) open(a.filter((o) => o.toLowerCase().startsWith(q.slice(0, 4)))); };
+  box.onkeydown = (e) => { if (e.key === "Escape") menu.hidden = true; };
+  return wrap(lab, ctl, menu);
+}
+function page(i) {
+  const app = document.querySelector("#app");
+  if (i === PAGES.length) return app.replaceChildren(E("h2", { textContent: "Review" }), ...Object.entries(values).map(([k, v]) => E("p", {}, E("b", { textContent: k.replace(" *", "") }), E("span", { textContent: " " + v }))), E("button", { type: "button", textContent: "Submit application", onclick: () => (window.submitted = true) }));
+  const next = E("button", { type: "button", textContent: "Next", onclick: async () => { window.presses++; if (Q.get("hard")) { next.textContent = "Saving"; await wait(1500); } app.replaceChildren(E("p", { textContent: "Loading" })); await wait(400); page(i + 1); } });
+  app.replaceChildren(E("h2", { textContent: `Step ${i + 1}` }), E("form", { onsubmit: () => false }, ...(Q.get("all") ? PAGES.flat() : PAGES[i]).map(field), Q.get("all") ? E("button", { textContent: "Submit application" }) : next));
+}
+if (!Q.get("job")) setTimeout(() => page(0), Q.get("all") ? 0 : 300);
+else { document.querySelector("#app").innerHTML = `<div class="description">${"<p>You will clean data, build dashboards and explain the results to the people who asked for them, working with Python and SQL.</p>".repeat(20)}</div><a href="apply.html${Q.get("hard") ? "?hard=1" : ""}">Apply now</a>`; }
+</script></html>

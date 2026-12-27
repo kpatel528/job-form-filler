@@ -31,6 +31,14 @@ test("the panel's size and place are numbers, and nothing else is kept", () => {
   for (const bad of [null, "x", { page: { ...p, w: "9" } }, { page: { ...p, side: "z" } }, { page: { ...p, y: -4 } }, { page: { ...p, h: Infinity } }]) assert.deepEqual(keepLayout(old, bad), old);
   assert.deepEqual(Object.keys(keepLayout(old, { frame: p })), ["page", "frame"]);
 });
+test("a form gets the names of your resumes, never all the files", () => {
+  const src = read("background.js"), make = src.match(/const noFiles = (async[\s\S]*?);\nconst oneFile/)[1], stored = { profile: { a: 1 }, saved: [], resumes: [{ name: "a.pdf", data: "JVBERi0", doc: 3 }] };
+  const chrome = { storage: { local: { get: async () => stored } } };
+  return new Function("chrome", `return (${make})()`)(chrome).then((d) => { assert.deepEqual(d.resumes, [{ name: "a.pdf", doc: 3 }]); assert.deepEqual(d.profile, { a: 1 }); assert.match(src, /"details" \? noFiles/); });
+});
+test("a kept job list is tied to one Job Radar account and goes when you disconnect", () => {
+  assert.match(read("queue.js"), /list\.who !== \(await whose\(\)\)/); assert.match(read("profile.js"), /remove\(\["radar", "list"\]\)/);
+});
 test("the extension never closes a tab or window: only you do", () => {
   for (const f of ["background.js", "fill.js", "guide.js", "profile.js", "queue.js", ...fs.readdirSync(new URL("lib/", root)).map((x) => "lib/" + x)]) assert.ok(!/tabs\??\.(remove|discard)\(|windows\??\.remove\(|window\.close\(/.test(read(f)), f);
 });
