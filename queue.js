@@ -204,7 +204,7 @@ async function go(j, from = "") {
     if (p.done && (j.passed || j.reached)) return applied(j);
     if (p.password) { await signIn(j, p); last = ""; continue; }
     j.signing = "";
-    if (!j.read && p.jd?.length > 300) j.read = p.jd;
+    if (p.jd?.length > Math.max(300, j.reached || j.passed ? Infinity : (j.read || "").length)) j.read = p.jd; // the fullest version seen before the form
     if (mode() === "resume") { await getResume(j, p.jd); letGo(j); return finish(j, "resume", `Resume ready: ${j.resume.name}`); }
     if (p.form) {
       j.reached = true; // you may finish it yourself from here on
@@ -391,7 +391,10 @@ let timer;
 function toast(t) { $("#toast").textContent = t; $("#toast").classList.add("on"); clearTimeout(timer); timer = setTimeout(() => $("#toast").classList.remove("on"), 2500); }
 const button = (t, onclick, cls = "") => h("button", { type: "button", textContent: t, onclick, className: cls });
 const link = (j) => (isWeb(j.url) ? h("a", { href: j.url, target: "_blank", rel: "noreferrer", textContent: siteOf(j.url) }) : "");
-const row = (j, ...acts) => h("li", {}, h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`, h("small", {}, [j.note, (j.locations || [])[0]].filter(Boolean).join(" · "), " ", link(j))), h("div", {}, ...acts));
+// Built already, or not yet. A built one is used again at no cost.
+const hasResume = (j) => !!(j.resume || (j.built ?? j.resume_id));
+const tag = (j) => h("b", hasResume(j) ? { className: "tag yes", textContent: "Resume built" } : { className: "tag", textContent: "No resume yet" });
+const row = (j, ...acts) => h("li", {}, h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`, h("small", {}, [j.note, (j.locations || [])[0]].filter(Boolean).join(" · "), " ", link(j)), ["needs", "ready", "board"].includes(j.state) && jobs.has(j.id) ? tag(j) : ""), h("div", {}, ...acts));
 // Straight from the list nothing was opened, so there is nothing to add to "What happened on each form".
 const set = async (j, state, note) => { const log = j.state !== "waiting"; j.pick = false; j.state = state; letGo(j); await record(j, state, note, log); toast(state === "closed" ? "Marked as expired" : "Skipped"); };
 const skip = (j) => button("Skip", () => set(j, "skipped", ""));
@@ -416,7 +419,7 @@ function paste(j) {
     li.append(t); t.focus();
   });
 }
-const matches = (j) => { const q = $("#find").value.trim().toLowerCase(); return j.state === "working" || postedWithin($("#posted").value, j.posted_at) && [j.title, j.company, ...(j.locations || [])].join(" ").toLowerCase().includes(q); };
+const matches = (j) => { const q = $("#find").value.trim().toLowerCase(); return j.state === "working" || postedWithin($("#posted").value, j.posted_at) && (!$("#built").value || ($("#built").value === "yes") === hasResume(j)) && [j.title, j.company, ...(j.locations || [])].join(" ").toLowerCase().includes(q); };
 function draw() {
   if (document.activeElement?.tagName === "TEXTAREA") return; // don't wipe a description you're pasting
   const by = (...s) => [...jobs.values()].filter((j) => s.includes(j.state));
@@ -426,15 +429,15 @@ function draw() {
   put("boards", by("board"), (j) => row(j, button("Open", () => openBoard(j), "go"), ...(j.resume ? [] : [paste(j)]), sent(j), skip(j), expired(j)));
   const waiting = inOrder(by("waiting", "working")), found = waiting.filter(matches);
   const item = (j) => h("li", {}, h("label", { className: "pick" }, h("input", { type: "checkbox", checked: !!j.pick, disabled: run.on, onchange: (e) => { j.pick = e.target.checked; draw(); } }), h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
-    h("small", {}, [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : ""].filter(Boolean).join(" · "), " ", link(j)))), h("div", {}, sent(j), ...(j.state === "waiting" ? [skip(j), expired(j)] : j.tab ? [button("Show", () => show(j))] : [])));
+    h("small", {}, [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : ""].filter(Boolean).join(" · "), " ", link(j)), tag(j))), h("div", {}, sent(j), ...(j.state === "waiting" ? [skip(j), expired(j)] : j.tab ? [button("Show", () => show(j))] : [])));
   const rows = [["working", "Working on it now"], ...GROUPS].flatMap(([key, name]) => { const of = found.filter((j) => (j.state === "working" ? "working" : group(j.posted_at)) === key); return of.length ? [{ name, count: of.length }, ...of] : []; });
   put("list", rows, (x) => (x.name ? h("li", { className: "group" }, h("h3", { textContent: x.name }), h("small", { textContent: `${x.count} ${x.count === 1 ? "job" : "jobs"}` })) : item(x)),
-    waiting.length ? `None of the ${waiting.length} jobs match. Change the search or the posted date.` : "Nothing here. New jobs arrive from Job Radar.");
+    waiting.length ? `None of the ${waiting.length} jobs match. Change the search, the posted date or the resume filter.` : "Nothing here. New jobs arrive from Job Radar.");
   put("done", by("applied", "resume", "skipped"), (j) => row({ ...j, note: `${{ applied: "Applied", resume: "", skipped: "Skipped" }[j.state]}${j.note ? ` ${j.note}` : ""}` }, ...(j.state === "skipped" ? [sent(j), back(j)] : j.state === "resume" ? [sent(j)] : [])));
   const gone = [...by("closed", "error"), ...report.filter((r) => ["closed", "error"].includes(r.state) && !["applied", "closed", "error"].includes(jobs.get(r.id)?.state))];
   put("closed", gone, (j) => row({ ...j, note: `${j.state === "closed" ? "Closed" : "Not working"}${j.note ? `: ${j.note}` : ""}` }, ...(jobs.has(j.id) && jobs.get(j.id) !== j ? [] : [sent(j), back(j)])), "None.");
   const n = waiting.filter((j) => j.pick).length, unseen = waiting.filter((j) => j.pick && !matches(j)).length;
-  $("#count").textContent = `${n} selected of ${waiting.length}${unseen ? ` (${unseen} not shown)` : ""}`;
+  $("#count").textContent = `${n} selected of ${waiting.length}${unseen ? ` (${unseen} not shown)` : ""}. ${waiting.filter(hasResume).length} have a resume, ${waiting.filter((j) => !hasResume(j)).length} don't yet.`;
   $("#start").disabled = run.on || !n; $("#start").textContent = n ? `Start ${n} ${n === 1 ? "job" : "jobs"}` : "Start";
   // Where things stand, at the top and in the tab's own title, so it shows while you're on another tab.
   const you = by("needs").length, ready = by("ready").length;
@@ -485,7 +488,7 @@ $("#refresh").onclick = $("#abroad").onchange = load;
 $("#details").onclick = () => chrome.runtime.openOptionsPage();
 $("#mode").onchange = draw;
 $("#all").onclick = () => { let n = 0; for (const j of inOrder([...jobs.values()])) j.pick = j.state === "waiting" && matches(j) && n++ < 5; draw(); };
-$("#find").oninput = draw;
+$("#find").oninput = $("#built").onchange = draw;
 $("#posted").onchange = () => { chrome.storage.local.set({ posted: $("#posted").value }); draw(); };
 $("#none").onclick = () => { for (const j of jobs.values()) j.pick = false; draw(); };
 addEventListener("beforeunload", (e) => { if (run.on) e.preventDefault(); });

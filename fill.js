@@ -5,7 +5,7 @@ globalThis.__jobFormFiller ??= (() => {
   // A covered window's timers are slowed to one a second. The queue page keeps proper time, so ask it, and give the page itself longer too.
   const sleep = (ms) => (document.hidden && auto ? Promise.race([wait(ms), chrome.runtime.sendMessage({ type: "sleep", ms }).then((r) => (r === "awake" ? 0 : new Promise(() => {})), () => new Promise(() => {}))]) : wait(ms));
   const slack = () => (document.hidden ? 3 : 1);
-  let fields = [], panel, profile, resumes, saved, listError = "", auto = null, checked = null;
+  let fields = [], panel, profile, resumes, saved, listError = "", listed = false, asking = null, typed = "", auto = null, checked = null;
 
   // ---------- reading the page ----------
   function* walk(root) {
@@ -494,7 +494,7 @@ globalThis.__jobFormFiller ??= (() => {
       await sleep(2500); // several sites read the file and fill in fields from it; wait, then correct and complete them
       fields = scan();
     }
-    if (fields.some(isResumeField) && !auto) await listBuilt();
+    if (fields.some(isResumeField) && !auto) { asking = null; await listBuilt(); }
     // Some forms redraw themselves after an answer, which loses the ones around it, or add a new question. Go over them again.
     for (let i = 0; ; i++) {
       const r = await finish(fields.filter((f) => f.kind !== "file"), mine, attached);
@@ -578,24 +578,36 @@ globalThis.__jobFormFiller ??= (() => {
   async function listBuilt() {
     const r = await Promise.race([chrome.runtime.sendMessage({ type: "resumes" }).catch((e) => ({ error: e.message })), wait(8000).then(() => ({ error: "Job Radar took too long to answer." }))]);
     listError = r?.error || "";
-    const kept = resumes.filter((x) => !(r?.value || []).some((y) => x.job && (y.id === x.doc || y.name === x.name))), all = [...kept, ...(r?.value || []).map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, label: [y.company, y.title].filter(Boolean).join(", ") }))];
-    const here = M.norm(`${document.title} ${location.hostname} ${location.pathname}`), fits = (x) => { const c = M.norm(x.company || "").split(/[^a-z0-9]+/)[0]; return c.length > 2 && here.includes(c) ? 0 : 1; };
-    for (const x of all) x.here = fits(x) === 0;
-    resumes = all.map((x, i) => [fits(x), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+    const kept = resumes.filter((x) => !(r?.value || []).some((y) => x.job && (y.id === x.doc || y.name === x.name))), all = [...kept, ...(r?.value || []).map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, title: y.title, at: y.at, label: [y.company, y.title].filter(Boolean).join(", ") }))];
+    const page = `${document.title} ${location.hostname} ${location.pathname} ${[...document.querySelectorAll("h1,h2")].slice(0, 4).map((e) => e.textContent).join(" ")}`;
+    resumes = all.map((x, i) => [M.fitsPage(x, page), i, Object.assign(x, { here: false })]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([fit, , x]) => Object.assign(x, { here: fit > 0 }));
+    listed = true;
   }
-  async function attachPicked(x) {
+  // Brings the file over from Job Radar when it isn't in this browser yet. Returns what went wrong, or nothing.
+  async function fetchFile(x) {
     if (!x.data) {
       const r = await chrome.runtime.sendMessage({ type: "resume", id: x.doc }).catch((e) => ({ error: e.message }));
       if (!r?.value) return `I couldn't get that resume. ${r?.error || ""}`;
       x.data = r.value;
     }
-    return attach(x);
+    return "";
+  }
+  const bytesOf = (x) => Uint8Array.from(atob(x.data), (c) => c.charCodeAt(0));
+  const attachPicked = async (x) => (await fetchFile(x)) || attach(x);
+  // For a site whose upload box I can't reach: a copy on your computer, to add yourself.
+  async function download(x) {
+    const wrong = await fetchFile(x);
+    if (wrong) return wrong;
+    const url = URL.createObjectURL(new Blob([bytesOf(x)], { type: x.type || "application/pdf" }));
+    h("a", { href: url, download: x.name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return `Saved ${x.name} to your downloads.`;
   }
   function attach(resume) {
     const all = scan().filter((f) => f.kind === "file"), f = all.find((x) => x.el.isConnected && isResumeField(x));
-    if (!f) return "I couldn't find the resume box. Please add the file yourself.";
-    const bytes = Uint8Array.from(atob(resume.data), (c) => c.charCodeAt(0)), dt = new DataTransfer();
-    dt.items.add(new File([bytes], resume.name, { type: resume.type }));
+    if (!f) return "I couldn't find the resume box. Press Download, then add the file yourself.";
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytesOf(resume)], resume.name, { type: resume.type }));
     f.el.files = dt.files;
     fire(f.el, "input", "change");
     return f.el.files.length ? `Attached ${resume.name}. Check that the page shows it.` : "The page didn't take the file. Please add it yourself.";
@@ -664,7 +676,7 @@ globalThis.__jobFormFiller ??= (() => {
     h2{font-weight:650;font-size:16px;margin:0}p{margin:6px 0}
     h3{font-weight:650;margin:14px 0 4px}ul{list-style:none;margin:0;padding:0}li button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid #e4e2dc;padding:7px 2px;cursor:pointer;color:inherit}
     .it{border-top:1px solid #e4e2dc;padding:7px 2px;overflow-wrap:anywhere}li button:hover{background:#f5f3ee}small{display:block;color:#66645e;font-size:12px}.b{border:1px solid #8b8981;background:#fff;color:inherit;border-radius:4px;padding:6px 10px;cursor:pointer}.go{background:#1f6b45;color:#fff;border-color:#1f6b45}.x{border:0;background:none;font-size:18px;line-height:1;width:26px;height:24px;padding:0;border-radius:4px;cursor:pointer;color:inherit}.x:hover{background:#f0eee8}
-    select{width:100%;padding:5px;margin-bottom:6px;background:#fff;color:inherit;border:1px solid #8b8981;border-radius:4px}.row{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}button:focus-visible,select:focus-visible{outline:2px solid #1d5fbf;outline-offset:1px}`;
+    .tight{margin-top:5px}li .tight button{display:inline-block;width:auto;border:1px solid #8b8981;padding:4px 10px}input{width:100%;padding:7px 8px;margin-bottom:4px;background:#fff;color:inherit;border:1px solid #8b8981;border-radius:4px}.row{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}button:disabled{opacity:.5}button:focus-visible,input:focus-visible{outline:2px solid #1d5fbf;outline-offset:1px}`;
   // Where the panel sits, measured from the nearer side of the window. It is remembered, and always kept on screen.
   const framed = window !== window.top, START = { side: "r", x: 16, y: 16, w: 310, h: null }, GAP = 8, SMALL = { w: 220, h: 120 }; // h null: as tall as its content
   let where = { ...START }, asked = false, small = false, box = null;
@@ -721,6 +733,8 @@ globalThis.__jobFormFiller ??= (() => {
   function mount(top, ...kids) {
     panel?.remove();
     panel = document.createElement("div");
+    // Sites listen for shortcut keys. What you type in the panel is not for them.
+    for (const t of ["keydown", "keypress", "keyup", "input", "change", "paste"]) panel.addEventListener(t, (e) => e.stopPropagation());
     const root = panel.attachShadow({ mode: "closed" });
     box = h("section", { className: framed ? "framed" : "" }, top, h("div", { className: "body" }, ...kids), ...["n", "s", "e", "w", "ne", "nw", "se", "sw"].map(edge));
     top.title = "Drag to move. Double-click to put it back.";
@@ -736,6 +750,29 @@ globalThis.__jobFormFiller ??= (() => {
   const head = (title) => h("header", {}, h("h2", { textContent: title }), h("button", { className: "x size", onclick: () => shrink(!small) }), h("button", { className: "x", textContent: "×", ariaLabel: "Close", onclick: () => { panel.remove(); fields.forEach((f) => (f.state = "")); mark(); } }));
   const settings = () => h("button", { className: "b", textContent: "My details", onclick: () => chrome.runtime.sendMessage("open-profile") });
 
+  // Find any resume you have, by company, job title or file name. Before you type, it shows the ones for this page's company.
+  function finder() {
+    const box = scan().some(isResumeField), out = h("ul"), note = h("small"), said = h("p");
+    const find = h("input", { type: "search", value: typed, placeholder: "Company, job title or file name", ariaLabel: "Search your resumes", autocomplete: "off" });
+    said.setAttribute("role", "status"); note.setAttribute("role", "status");
+    const doing = (work, x, text) => async (e) => { const b = e.currentTarget; b.disabled = true; said.textContent = text; said.textContent = await work(x).catch((err) => err.message); b.disabled = false; };
+    const item = (x) => h("li", {}, h("div", { className: "it" }, x.label || x.name, h("small", { textContent: [x.here ? "Built for this company" : "", x.at ? `made ${new Date(x.at).toLocaleDateString([], { month: "short", day: "numeric" })}` : "", x.label ? x.name : "Your own file"].filter(Boolean).join(" · ") }),
+      h("div", { className: "row tight" }, ...(box ? [h("button", { className: "b", textContent: "Attach", ariaLabel: `Attach ${x.label || x.name}`, onclick: doing(attachPicked, x, "Attaching…") })] : []), h("button", { className: "b", textContent: "Download", ariaLabel: `Download ${x.label || x.name}`, onclick: doing(download, x, "Getting the file…") }))));
+    const show = () => {
+      typed = find.value;
+      const q = typed.trim(), here = resumes.filter((x) => x.here), hits = q ? M.searchResumes(resumes, q) : here.length ? here : resumes, most = q ? 8 : 3;
+      out.replaceChildren(...hits.slice(0, most).map(item));
+      note.textContent = asking ? "Getting your resumes from Job Radar…" : (q ? (hits.length ? `${hits.length} found${hits.length > most ? `, showing ${most}. Type more to narrow it down.` : ""}` : `No resume matches "${q}".`)
+        : !resumes.length ? "No resumes yet. Add one in My details, or connect Job Radar." : here.length ? `${here.length === 1 ? "1 resume is" : `${here.length} resumes are`} already built for this company.` : "No resume is built for this company yet. These are your newest, or search all of them.")
+        + (listError ? ` The list from Job Radar is missing: ${listError}` : "");
+    };
+    find.oninput = show;
+    if (!listed && !asking) asking = listBuilt().catch((e) => { listError = e.message; }).finally(() => { asking = null; });
+    asking?.then(show);
+    show();
+    return [h("h3", { textContent: "Resume" }), find, note, out, said, h("small", { textContent: box ? `Attach may send the file to ${location.hostname} straight away.` : "I can't see a resume box on this page. Download the file and add it yourself, or press the icon again once the box shows." })];
+  }
+
   function draw(message = "") {
     if (checked) return drawReview();
     const filled = fields.filter((f) => f.state === "filled").length, needs = fields.filter((f) => f.state === "needs"), opt = fields.filter((f) => f.state === "optional" && f.label);
@@ -743,15 +780,13 @@ globalThis.__jobFormFiller ??= (() => {
     const go = auto && h("button", { className: "b go", textContent: needs.length ? "Save my answers and continue" : "Continue", onclick: async () => { await remember(); chrome.runtime.sendMessage({ type: "continue" }); } });
     const kids = [head(`Filled ${filled}, ${needs.length} left for you`), h("p", { textContent: "Check everything before you submit. I never submit for you." })];
     if (auto) kids.push(h("p", { textContent: auto.last ? "This is the last page. Read it through, then press the site's own Submit button." : "Fill in what's listed, then continue. I'll go to the next page." }), ...(auto.last ? [] : [go]));
+    else kids.push(...finder()); // on a page you opened yourself, picking the resume comes first
     if (needs.length) kids.push(h("h3", { textContent: "Needs you" }), list(needs));
     const noted = fields.filter((f) => f.note && f.state === "filled").map((f) => ({ ...f, why: f.note }));
     if (extras()) kids.push(h("p", { textContent: `This box also asks for your ${extras()}. Please add that yourself.` }));
     if (noted.length) kids.push(h("h3", { textContent: "Partly filled" }), list(noted));
     if (opt.length) kids.push(h("h3", { textContent: "Optional, left blank" }), list(opt));
-    if (fields.some(isResumeField) && resumes.length) {
-      const sel = h("select", { ariaLabel: "Which resume" }, ...resumes.map((r, i) => h("option", { value: i, textContent: r.label ? `${r.label} (${r.name})` : r.name })));
-      kids.push(h("h3", { textContent: "Resume" }), sel, h("button", { className: "b", textContent: "Attach this resume", onclick: async () => draw(await attachPicked(resumes[sel.value])) }), h("small", { textContent: `This may send the file to ${location.hostname} straight away.${listError ? ` The list from Job Radar is missing: ${listError}` : ""}` }));
-    }
+    if (auto) kids.push(...finder());
     const status = h("p", { textContent: message });
     status.setAttribute("role", "status");
     kids.push(h("div", { className: "row" },
@@ -770,7 +805,7 @@ globalThis.__jobFormFiller ??= (() => {
     kids.push(h("div", { className: "row" }, h("button", { className: "b", textContent: "Check again", onclick: () => run("again") }), settings()));
     mount(...kids);
   }
-  const showEmpty = () => mount(head("No form found here"), h("p", { textContent: "Open the application form itself, then click the icon again. If the form opens after an Apply button, press that first." }), settings());
+  const showEmpty = () => { resumes ??= []; mount(head("No form found here"), h("p", { textContent: "Open the application form itself, then click the icon again. If the form opens after an Apply button, press that first." }), ...finder(), h("div", { className: "row" }, settings())); };
 
   const showError = (why) => mount(head("Something on this page stopped me"), h("p", { textContent: "Nothing was submitted. Please fill this page yourself." }), h("p", { textContent: `What went wrong: ${why}` }), settings());
   const showNote = (title, message) => mount(head(title), h("p", { textContent: message }), settings());

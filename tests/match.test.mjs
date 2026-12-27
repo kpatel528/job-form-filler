@@ -135,3 +135,12 @@ test("BDO's questions", () => {
   for (const [l, k] of [["Are you legally entitled to work in Canada?*", "auth"], ["Do you have a professional designation?", "designation"], ["Have you previously worked for a public accounting firm?*", "accountingFirm"], ["Would you be willing to complete a background security check, including criminal record and references?*", "backgroundCheck"], [AI, "aiTools"], ["What is your preferred language?*", "commLanguage"],
     ["Please indicate your top BDO location(s) (minimum 1, maximum 3) in order of preference. Click here to view our locations.*", "prefLocations"], ["I consent to the use of AI tools", "promise"], ["Have you previously worked for BDO?", "prevEmployed"]]) assert.equal(key(l), k, l);
 });
+test("resumes are found by company, title or file name, and the page's company comes first", () => {
+  const list = [{ name: "a.pdf", company: "Birch Labs", title: "Data Analyst Intern" }, { name: "Asha_RBC_DE.pdf", company: "RBC", title: "Data Engineer" }, { name: "general.pdf" }];
+  const names = (q) => M.searchResumes(list, q).map((r) => r.name);
+  assert.deepEqual(names("birch data"), ["a.pdf"]); assert.deepEqual(names("DATA"), ["a.pdf", "Asha_RBC_DE.pdf"]); assert.deepEqual(names("general"), ["general.pdf"]);
+  assert.deepEqual(names("nothing here"), []); assert.equal(names("  ").length, 3);
+  assert.ok(M.fitsPage(list[0], "Data Analyst Intern | Birch Labs careers") > M.fitsPage(list[0], "Cook | birchlabs.example"));
+  assert.ok(M.fitsPage(list[1], "Jobs at RBC") > 0); assert.equal(M.fitsPage(list[1], "arbce.example"), 0); assert.equal(M.fitsPage(list[2], "Birch Labs"), 0);
+  assert.equal(M.fitsPage({ company: "The Bay" }, "the best jobs"), 0);
+});

@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Data Intern at Acme</title>
+<nav><button onclick="log('nav')">Show more</button></nav>
+<main><h1>Data Intern</h1>
+<div class="job-description"><p>We build tools for small shops across Ontario, and we are looking for an intern to help.</p><p id="rest" hidden></p>
+<button id="more" type="button">Show more ▾</button><a href="/jobs">See more</a></div>
+<div class="similar-jobs"><button onclick="log('similar')">Show more</button></div>
+<a href="#apply" role="button">Apply now</a></main>
+<script>window.presses = []; const log = (x) => presses.push(x);
+more.onclick = () => { log("more"); more.textContent = "Show less"; setTimeout(() => { rest.hidden = false; rest.textContent = "HIDDEN PART. " + "You will clean data with Python and SQL and explain it to people. ".repeat(12); }, 300); };</script></html>

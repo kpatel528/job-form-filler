@@ -34,3 +34,7 @@ test("the saved password only ever goes to known application systems, over https
   for (const u of ["https://bdo.wd3.myworkdayjobs.com/BDO/login", "https://careers-x.icims.com/jobs/login"]) assert.ok(canSignIn(u), u);
   for (const u of ["http://bdo.wd3.myworkdayjobs.com/x", "https://myworkdayjobs.com.evil.example/x", "https://evil.example/?u=myworkdayjobs.com", "https://notmyworkdayjobs.com/", "https://jobs.rbc.com/", ""]) assert.ok(!canSignIn(u), u);
 });
+test("only wording that opens the rest of a description counts as Show more", () => {
+  for (const t of ["Show more", "Read more", "See more...", "Show more ▾", "View full job description", "Read the full description", "Expand description", "Continue reading", "Voir plus", "+ Show more"]) assert.ok(P.MORE.test(t), t);
+  for (const t of ["Show less", "See all jobs", "Show more jobs", "View all", "More", "Learn more", "Apply now", "Submit", "Next", "Load more results", "Read more reviews", "Continue"]) assert.ok(!P.MORE.test(t), t);
+});

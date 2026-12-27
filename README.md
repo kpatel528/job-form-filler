@@ -15,7 +15,7 @@ To see the guide again, right-click the extension's icon and choose **How to use
 
 1. Open the application form and click the extension's icon (or press Alt+Shift+F).
 2. Green boxes are filled. Orange boxes need you. The panel lists them; click one to jump to it. If the panel covers something, drag it by its title, drag an edge or corner to resize it, or press **–** to make it small.
-3. Press **Attach this resume** if you want the file added.
+3. Under **Resume**, the panel shows the ones built for that company. To use another, search by company, job title or file name. Press **Attach**, or **Download** if the site's upload box can't be reached. This works on any job page you opened yourself, not only from the queue.
 4. After answering the orange ones, press **Remember my answers** to reuse them on later forms.
 5. Check everything and submit it yourself. On forms with several pages, click the icon on each page.
 
@@ -25,7 +25,8 @@ To see the guide again, right-click the extension's icon and choose **How to use
 2. Answer the questions on **My details**. Every blank one is a question a form will stop at.
 3. Right-click the extension's icon and choose **Open the apply queue**. Tick some jobs and press **Start**. The browser asks once for permission to open employers' sites.
 4. Keep that tab open. You hear a sound and get a notification when a form needs you or is ready to submit. **Test the sound** shows you which. On a Mac, notifications must be allowed for your browser in System Settings.
-5. Closed and broken links are listed at the bottom of the page and in Job Radar's Discord message.
+5. If part of a description is behind "Show more", it is opened first, so the resume is built from the whole text. Every job in the list says **Resume built** or **No resume yet**, and you can show only one kind.
+6. Closed and broken links are listed at the bottom of the page and in Job Radar's Discord message.
 
 **Only build the resumes** opens each job, reads the description and adds the resume to this extension, without touching a form.
 
