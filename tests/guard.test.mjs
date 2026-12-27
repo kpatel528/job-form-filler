@@ -31,3 +31,6 @@ test("the panel's size and place are numbers, and nothing else is kept", () => {
   for (const bad of [null, "x", { page: { ...p, w: "9" } }, { page: { ...p, side: "z" } }, { page: { ...p, y: -4 } }, { page: { ...p, h: Infinity } }]) assert.deepEqual(keepLayout(old, bad), old);
   assert.deepEqual(Object.keys(keepLayout(old, { frame: p })), ["page", "frame"]);
 });
+test("the extension never closes a tab or window: only you do", () => {
+  for (const f of ["background.js", "fill.js", "guide.js", "profile.js", "queue.js", ...fs.readdirSync(new URL("lib/", root)).map((x) => "lib/" + x)]) assert.ok(!/tabs\??\.(remove|discard)\(|windows\??\.remove\(|window\.close\(/.test(read(f)), f);
+});

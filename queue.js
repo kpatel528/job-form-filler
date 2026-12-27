@@ -50,7 +50,8 @@ async function open(j, url) {
   if (!t) { const w = await chrome.windows.create({ url, focused: false, width: 1200, height: 900 }); windowId = w.id; t = w.tabs.find((x) => (x.pendingUrl || x.url || "").startsWith(new URL(url).origin)) || w.tabs.at(-1); } // Opera puts its own page first
   j.tab = t.id;
 }
-async function close(j) { const t = j.tab; j.tab = null; if (t) { try { await chrome.tabs.remove(t); } catch { /* already closed */ } } }
+// Done with this job's tab: stop following it, but leave it open. Only you close tabs.
+function letGo(j) { j.tab = j.child = null; }
 // An Apply button may open a new tab: follow it.
 chrome.tabs.onCreated.addListener((t) => { for (const j of jobs.values()) if (j.tab && t.openerTabId === j.tab) j.child = t.id; });
 chrome.tabs.onRemoved.addListener((id) => {
@@ -90,7 +91,7 @@ async function settled(j, from = "", ms = 30000) {
   for (let t = 0; t < ms; t += 700) {
     await sleep(700);
     if (!j.tab) throw stopped("You closed its tab");
-    if (j.child) { const old = j.tab; j.tab = j.child; j.child = null; chrome.tabs.remove(old).catch(() => {}); last = null; from = ""; continue; }
+    if (j.child) { j.tab = j.child; j.child = null; last = null; from = ""; continue; }
     let p;
     try { p = await look(j); } catch (e) {
       if (e.over) throw e;
@@ -159,10 +160,10 @@ async function guarded(j, work) {
     if (j.over || e.over) return;
     if (await sentIt(j)) return applied(j);
     if (j.over) return;
-    if ([401, 402, 409, 429].includes(e.status) || e.offline) { run.stop = true; j.state = "waiting"; j.note = ""; $("#now").textContent = "Stopped: " + e.message; await close(j); tell("needs", "The apply run stopped", e.message); draw(); return; }
+    if ([401, 402, 409, 429].includes(e.status) || e.offline) { run.stop = true; j.state = "waiting"; j.note = ""; $("#now").textContent = "Stopped: " + e.message; letGo(j); tell("needs", "The apply run stopped", e.message); draw(); return; }
     if (j.tab && !(await chrome.tabs.get(j.tab).catch(() => null))) j.tab = null; // closed a moment ago
     if (j.opened && !j.tab && !e.broken) return record(j, "needs", gone(j));
-    if (e.broken) { await close(j); await record(j, "error", e.message); return ring("needs"); }
+    if (e.broken) { letGo(j); await record(j, "error", e.message); return ring("needs"); }
     await park(j, e.message);
   }
 }
@@ -198,13 +199,13 @@ async function go(j, from = "") {
     // Many sites send a closed job's link to their general careers page without saying so.
     const ref = j.url?.match(/[0-9a-f]{8}-[0-9a-f-]{27}|\d{5,}/i)?.[0];
     if (step === 0 && !j.passed && ref && !p.url.includes(ref) && !p.form && !p.apply && !p.password && !p.wall) p.closed ||= "The link now leads to a general careers page";
-    if (p.closed && !j.passed && !j.reached) { await close(j); return record(j, "closed", p.closed); }
+    if (p.closed && !j.passed && !j.reached) { letGo(j); return record(j, "closed", p.closed); }
     if (p.wall) throw stopped("The site wants to check that you're human");
     if (p.done && (j.passed || j.reached)) return applied(j);
     if (p.password) { await signIn(j, p); last = ""; continue; }
     j.signing = "";
     if (!j.read && p.jd?.length > 300) j.read = p.jd;
-    if (mode() === "resume") { await getResume(j, p.jd); await close(j); return finish(j, "resume", `Resume ready: ${j.resume.name}`); }
+    if (mode() === "resume") { await getResume(j, p.jd); letGo(j); return finish(j, "resume", `Resume ready: ${j.resume.name}`); }
     if (p.form) {
       j.reached = true; // you may finish it yourself from here on
       const resume = await getResume(j, j.read || p.jd), left = await fill(j, p, resume);
@@ -392,7 +393,7 @@ const button = (t, onclick, cls = "") => h("button", { type: "button", textConte
 const link = (j) => (isWeb(j.url) ? h("a", { href: j.url, target: "_blank", rel: "noreferrer", textContent: siteOf(j.url) }) : "");
 const row = (j, ...acts) => h("li", {}, h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`, h("small", {}, [j.note, (j.locations || [])[0]].filter(Boolean).join(" · "), " ", link(j))), h("div", {}, ...acts));
 // Straight from the list nothing was opened, so there is nothing to add to "What happened on each form".
-const set = async (j, state, note) => { const log = j.state !== "waiting"; j.pick = false; j.state = state; await close(j); await record(j, state, note, log); toast(state === "closed" ? "Marked as expired" : "Skipped"); };
+const set = async (j, state, note) => { const log = j.state !== "waiting"; j.pick = false; j.state = state; letGo(j); await record(j, state, note, log); toast(state === "closed" ? "Marked as expired" : "Skipped"); };
 const skip = (j) => button("Skip", () => set(j, "skipped", ""));
 const expired = (j) => button("Already expired", () => set(j, "closed", "You marked it as expired"));
 const back = (j) => button("Put back", async () => { jobs.set(j.id, j); await record(j, "needs", "Put back in the list", false); Object.assign(j, { state: "waiting", note: "", passed: false, reached: false, read: "" }); draw(); });
