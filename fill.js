@@ -477,7 +477,7 @@ globalThis.__jobFormFiller ??= (() => {
     // The browser keeps the extension's storage away from code running in a page, so the background part hands over just this.
     const store = await chrome.runtime.sendMessage({ type: "details" });
     if (!store) throw new Error("The extension was updated. Reload this page and try again.");
-    profile = store.profile || {}; resumes = store.resumes || []; saved = store.saved || [];
+    profile = store.profile || {}; resumes = store.resumes || []; saved = store.saved || []; useLayout(store.layout);
     if (!opts?.auto) absent = new Set();
     const mine = new Set(fields.filter((f) => f.state === "filled").map((f) => f.el));
     fields = scan();
@@ -654,22 +654,86 @@ globalThis.__jobFormFiller ??= (() => {
   // ---------- the panel ----------
   const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
   const CSS_TEXT = `:host{all:initial}*{box-sizing:border-box;font:14px/1.4 system-ui,sans-serif}
-    section{position:fixed;top:16px;right:16px;width:310px;max-height:calc(100vh - 32px);overflow:auto;background:#fff;color:#1d1d1b;border:1px solid #b9b7b0;border-radius:6px;box-shadow:0 6px 24px #0003;padding:14px;z-index:2147483647}
-    section.framed{position:absolute;max-height:none}
-    header{display:flex;justify-content:space-between;align-items:start;gap:8px}h2{font-weight:650;font-size:16px;margin:0}p{margin:6px 0}
+    section{position:fixed;display:flex;flex-direction:column;background:#fff;color:#1d1d1b;border:1px solid #b9b7b0;border-radius:6px;box-shadow:0 6px 24px #0003;z-index:2147483647}
+    section.framed{position:absolute}.body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 14px 14px}
+    header{display:flex;align-items:start;gap:4px;padding:12px 10px 6px 14px;cursor:move;touch-action:none;user-select:none;-webkit-user-select:none}header h2{flex:1;pointer-events:none}
+    .min .body,.min .edge{display:none}.min header{padding-bottom:12px}.min h2{white-space:nowrap}
+    .edge{position:absolute;touch-action:none;z-index:1}.n,.s{left:10px;right:10px;height:9px;cursor:ns-resize}.e,.w{top:10px;bottom:10px;width:9px;cursor:ew-resize}.n{top:-5px}.s{bottom:-5px}.e{right:-5px}.w{left:-5px}
+    .ne,.nw,.se,.sw{width:18px;height:18px}.ne,.sw{cursor:nesw-resize}.nw,.se{cursor:nwse-resize}.ne{top:-6px;right:-6px}.nw{top:-6px;left:-6px}.se{bottom:-4px;right:-4px}.sw{bottom:-4px;left:-4px}
+    .se::after,.sw::after{content:"";position:absolute;bottom:7px;width:8px;height:8px;border-bottom:2px solid #8b8981}.se::after{right:7px;border-right:2px solid #8b8981}.sw::after{left:7px;border-left:2px solid #8b8981}
+    h2{font-weight:650;font-size:16px;margin:0}p{margin:6px 0}
     h3{font-weight:650;margin:14px 0 4px}ul{list-style:none;margin:0;padding:0}li button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid #e4e2dc;padding:7px 2px;cursor:pointer;color:inherit}
-    .it{border-top:1px solid #e4e2dc;padding:7px 2px;overflow-wrap:anywhere}li button:hover{background:#f5f3ee}small{display:block;color:#66645e;font-size:12px}.b{border:1px solid #8b8981;background:#fff;color:inherit;border-radius:4px;padding:6px 10px;cursor:pointer}.go{background:#1f6b45;color:#fff;border-color:#1f6b45}.x{border:0;background:none;font-size:18px;line-height:1;cursor:pointer;color:inherit}
+    .it{border-top:1px solid #e4e2dc;padding:7px 2px;overflow-wrap:anywhere}li button:hover{background:#f5f3ee}small{display:block;color:#66645e;font-size:12px}.b{border:1px solid #8b8981;background:#fff;color:inherit;border-radius:4px;padding:6px 10px;cursor:pointer}.go{background:#1f6b45;color:#fff;border-color:#1f6b45}.x{border:0;background:none;font-size:18px;line-height:1;width:26px;height:24px;padding:0;border-radius:4px;cursor:pointer;color:inherit}.x:hover{background:#f0eee8}
     select{width:100%;padding:5px;margin-bottom:6px;background:#fff;color:inherit;border:1px solid #8b8981;border-radius:4px}.row{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}button:focus-visible,select:focus-visible{outline:2px solid #1d5fbf;outline-offset:1px}`;
-  function mount(...kids) {
+  // Where the panel sits, measured from the nearer side of the window. It is remembered, and always kept on screen.
+  const framed = window !== window.top, START = { side: "r", x: 16, y: 16, w: 310, h: null }, GAP = 8, SMALL = { w: 220, h: 120 }; // h null: as tall as its content
+  let where = { ...START }, asked = false, small = false, box = null;
+  const clamp = (v, low, high) => Math.max(low, Math.min(v, Math.max(low, high)));
+  const area = () => ({ w: document.documentElement.clientWidth || innerWidth, h: framed ? Math.max(innerHeight, document.documentElement.scrollHeight) : innerHeight });
+  function useLayout(l) { asked = true; Object.assign(where, l?.[framed ? "frame" : "page"]); }
+  function place() {
+    if (!box?.isConnected) return;
+    const a = area(), s = box.style, top = clamp(where.y, GAP, a.h - SMALL.h - GAP), room = a.h - top - GAP;
+    s.width = small ? "auto" : `${clamp(where.w, SMALL.w, a.w - 2 * GAP)}px`;
+    s.maxWidth = `${a.w - 2 * GAP}px`;
+    s.maxHeight = `${room}px`;
+    s.height = small || where.h === null ? "auto" : `${clamp(where.h, SMALL.h, room)}px`;
+    s.top = `${small ? clamp(where.y, GAP, a.h - box.offsetHeight - GAP) : top}px`;
+    s.left = `${clamp(where.side === "l" ? where.x : a.w - box.offsetWidth - where.x, GAP, a.w - box.offsetWidth - GAP)}px`;
+  }
+  const setLeft = (left, w) => { const right = area().w - left - w; Object.assign(where, left < right ? { side: "l", x: left } : { side: "r", x: right }); };
+  const keep = () => { place(); chrome.runtime.sendMessage({ type: "layout", value: { [framed ? "frame" : "page"]: where } }).catch(() => {}); };
+  addEventListener("resize", place);
+  // One drag, from press to release. `step` gets how far the pointer has moved and the panel's box at the start.
+  function drag(el, step, done) {
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button || e.target.closest("button")) return;
+      e.preventDefault();
+      const r = { l: box.offsetLeft, t: box.offsetTop, w: box.offsetWidth, h: box.offsetHeight };
+      let moved = false;
+      const move = (m) => { const dx = m.clientX - e.clientX, dy = m.clientY - e.clientY; if (!moved && Math.hypot(dx, dy) < 4) return; moved = true; step(dx, dy, r); place(); };
+      const end = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", end); el.removeEventListener("pointercancel", end); if (moved) keep(); else done?.(); };
+      el.setPointerCapture(e.pointerId);
+      el.addEventListener("pointermove", move); el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+    });
+  }
+  function edge(d) {
+    const el = h("div", { className: `edge ${d}`, title: "Drag to resize" });
+    drag(el, (dx, dy, r) => {
+      const a = area();
+      let { l, w } = r;
+      if (d.includes("e")) w = clamp(r.w + dx, SMALL.w, a.w - r.l - GAP);
+      if (d.includes("w")) { l = clamp(r.l + dx, GAP, r.l + r.w - SMALL.w); w = r.l + r.w - l; }
+      if (d.includes("s")) where.h = clamp(r.h + dy, SMALL.h, a.h - r.t - GAP);
+      if (d.includes("n")) { where.y = clamp(r.t + dy, GAP, r.t + r.h - SMALL.h); where.h = r.t + r.h - where.y; }
+      if (/[ew]/.test(d)) { where.w = w; setLeft(l, w); }
+    });
+    return el;
+  }
+  function shrink(on) {
+    small = on;
+    box.classList.toggle("min", on);
+    const b = box.querySelector(".size");
+    Object.assign(b, { textContent: on ? "+" : "–", ariaLabel: on ? "Open the panel" : "Make the panel small", title: on ? "Open" : "Make small" });
+    b.setAttribute("aria-expanded", String(!on));
+    place();
+  }
+  function mount(top, ...kids) {
     panel?.remove();
     panel = document.createElement("div");
-    const root = panel.attachShadow({ mode: "closed" }), box = h("section", { className: window === window.top ? "" : "framed" }, ...kids);
+    const root = panel.attachShadow({ mode: "closed" });
+    box = h("section", { className: framed ? "framed" : "" }, top, h("div", { className: "body" }, ...kids), ...["n", "s", "e", "w", "ne", "nw", "se", "sw"].map(edge));
+    top.title = "Drag to move. Double-click to put it back.";
+    drag(top, (dx, dy, r) => { const a = area(); where.y = clamp(r.t + dy, GAP, a.h - r.h - GAP); setLeft(clamp(r.l + dx, GAP, a.w - r.w - GAP), r.w); }, () => { if (small) shrink(false); });
+    top.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) { where = { ...START }; keep(); } });
     box.setAttribute("role", "region");
     box.setAttribute("aria-label", "Job Form Filler");
     root.append(h("style", { textContent: CSS_TEXT }), box);
     document.documentElement.append(panel);
+    shrink(small);
+    if (!asked) chrome.runtime.sendMessage({ type: "layout" }).then((r) => { useLayout(r?.value); place(); }, () => {});
   }
-  const head = (title) => h("header", {}, h("h2", { textContent: title }), h("button", { className: "x", textContent: "×", ariaLabel: "Close", onclick: () => { panel.remove(); fields.forEach((f) => (f.state = "")); mark(); } }));
+  const head = (title) => h("header", {}, h("h2", { textContent: title }), h("button", { className: "x size", onclick: () => shrink(!small) }), h("button", { className: "x", textContent: "×", ariaLabel: "Close", onclick: () => { panel.remove(); fields.forEach((f) => (f.state = "")); mark(); } }));
   const settings = () => h("button", { className: "b", textContent: "My details", onclick: () => chrome.runtime.sendMessage("open-profile") });
 
   function draw(message = "") {

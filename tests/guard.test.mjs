@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"; import fs from "node:fs"; import test from "node:test";
-import { fromForm, fromUs, mergeAnswers } from "../lib/guard.js";
+import { fromForm, fromUs, keepLayout, mergeAnswers } from "../lib/guard.js";
 const root = new URL("../", import.meta.url), read = (f) => fs.readFileSync(new URL(f, root), "utf8");
 
 test("only this extension's code is listened to", () => {
@@ -23,4 +23,11 @@ test("the manifest stays locked down", () => {
   assert.ok(!m.externally_connectable && !m.web_accessible_resources && !m.content_scripts);
   assert.deepEqual(m.permissions, ["activeTab", "alarms", "contextMenus", "notifications", "scripting", "storage", "tabs"]);
   assert.ok(m.host_permissions.every((h) => /^https:\/\/[^/]*[a-z-]+\.[a-z]+\/\*$/.test(h)));
+});
+test("the panel's size and place are numbers, and nothing else is kept", () => {
+  const p = { side: "l", x: 20.4, y: 30, w: 400, h: null };
+  assert.deepEqual(keepLayout({}, { page: { ...p, extra: "x" }, other: p }), { page: { side: "l", x: 20, y: 30, w: 400, h: null } });
+  const old = { page: { ...p, x: 20 } };
+  for (const bad of [null, "x", { page: { ...p, w: "9" } }, { page: { ...p, side: "z" } }, { page: { ...p, y: -4 } }, { page: { ...p, h: Infinity } }]) assert.deepEqual(keepLayout(old, bad), old);
+  assert.deepEqual(Object.keys(keepLayout(old, { frame: p })), ["page", "frame"]);
 });

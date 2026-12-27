@@ -1,7 +1,7 @@
 // A click on the toolbar icon fills the current page. The only thing that runs by itself is the job sheet sync.
 import { api, radar, toBase64 } from "./lib/radar.js";
 import { canSignIn, isBanned } from "./lib/sites.js";
-import { fromForm, fromUs, mergeAnswers } from "./lib/guard.js";
+import { fromForm, fromUs, keepLayout, mergeAnswers } from "./lib/guard.js";
 const FILES = ["lib/match.js", "fill.js"];
 
 // The Job Radar key and the job-site password live in this storage. Only the extension's own pages may read it: the code that
@@ -63,9 +63,14 @@ const remember = (answers) => (writing = writing.catch(() => {}).then(async () =
   const { saved = [] } = await chrome.storage.local.get("saved");
   await chrome.storage.local.set({ saved: mergeAnswers(saved, answers) });
 }));
+const layout = async (value) => {
+  const { layout: old = {} } = await chrome.storage.local.get("layout"), now = keepLayout(old, value);
+  if (value) await chrome.storage.local.set({ layout: now });
+  return now;
+};
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   if (!fromForm(from, chrome.runtime.id) || isBanned(from.url)) return;
-  const work = m?.type === "details" ? () => chrome.storage.local.get(["profile", "resumes", "saved"]) : m?.type === "remember" ? () => remember(m.answers) : m?.type === "resumes" ? async () => ((await radar()).key ? (await api("resumes")).resumes : []) : m?.type === "resume" && Number.isInteger(m.id) ? async () => toBase64(await api(`resume/${m.id}`, null, { raw: true })) : null;
+  const work = m?.type === "details" ? () => chrome.storage.local.get(["profile", "resumes", "saved", "layout"]) : m?.type === "layout" ? () => layout(m.value) : m?.type === "remember" ? () => remember(m.answers) : m?.type === "resumes" ? async () => ((await radar()).key ? (await api("resumes")).resumes : []) : m?.type === "resume" && Number.isInteger(m.id) ? async () => toBase64(await api(`resume/${m.id}`, null, { raw: true })) : null;
   if (!work) return;
   work().then((value) => reply(m.type === "details" ? value : { value }), (e) => reply(m.type === "details" ? null : { error: e.message }));
   return true;

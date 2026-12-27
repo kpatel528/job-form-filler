@@ -14,7 +14,7 @@ To see the guide again, right-click the extension's icon and choose **How to use
 ## Use
 
 1. Open the application form and click the extension's icon (or press Alt+Shift+F).
-2. Green boxes are filled. Orange boxes need you. The panel lists them; click one to jump to it.
+2. Green boxes are filled. Orange boxes need you. The panel lists them; click one to jump to it. If the panel covers something, drag it by its title, drag an edge or corner to resize it, or press **–** to make it small.
 3. Press **Attach this resume** if you want the file added.
 4. After answering the orange ones, press **Remember my answers** to reuse them on later forms.
 5. Check everything and submit it yourself. On forms with several pages, click the icon on each page.
