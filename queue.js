@@ -1,13 +1,14 @@
-// The apply run. It lives in this page, not in the background worker, because the browser stops workers during long waits.
+// The apply run: several applications side by side, and one line of the ones that need you (lib/line.js). It lives in this page, not in the background worker, because the browser stops workers during long waits.
 // It can press Apply and Next (lib/page.js). It can sign in on a few known application systems
 // (lib/signin.js). It has no code that presses Submit or Create Account, or that gets past a CAPTCHA.
 import { api, radar, toBase64 } from "./lib/radar.js";
 import { canSignIn, countryOf, isBoard, isWeb, otherJob, siteOf } from "./lib/sites.js";
 import { GROUPS, age, group, inOrder, within as postedWithin } from "./lib/when.js";
+import { inLineOrder, limit, nextJob, nextUp, room } from "./lib/line.js";
 
 const $ = (s) => document.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-const jobs = new Map(), run = { on: false, stop: false, id: "", cost: 0, all: [] };
+const jobs = new Map(), run = { on: false, stop: false, why: "", id: "", cost: 0, all: [] };
 let windowId = null, report = [];
 
 // A hidden tab's own timers are slowed to one a minute; a worker's are not.
@@ -32,38 +33,125 @@ function tell(kind, title, message, id = "queue") {
   ring(kind).catch(() => {});
   chrome.notifications.create(String(id), { type: "basic", iconUrl: "icons/128.png", title, message: message.slice(0, 200), requireInteraction: kind === "needs", silent: true });
 }
-chrome.notifications.onClicked.addListener((id) => { chrome.notifications.clear(id); show(jobs.get(+id)); });
+chrome.notifications.onClicked.addListener((id) => { chrome.notifications.clear(id); const j = id === "turn" && jobs.get(turn.id); if (j) take(j); else show(); });
 async function show(j) {
   try { const t = await chrome.tabs.get(j?.tab ?? (await chrome.tabs.getCurrent()).id); await chrome.tabs.update(t.id, { active: true }); await chrome.windows.update(t.windowId, { focused: true }); } catch { /* closed since */ }
 }
 
-// ---------- one thing at a time ----------
-let lane = Promise.resolve();
-function inLane(fn) { const p = lane.then(fn, fn); lane = p.catch(() => {}); return p; }
+// ---------- your turn ----------
+// Many forms may need you, but you're asked about one at a time. The rest wait in line without a sound. Once it's dealt with, you're
+// taken to the next one.
+const turn = { id: null, taken: false, laid: null, putOff: 0, bar: null, key: "" };
+const yours = (j) => !!j.tab && !j.quiet && (j.looking || (!j.busy && ["needs", "ready"].includes(j.state)));
+const line = () => inLineOrder([...jobs.values()].filter(yours));
+let turning = false, turnAgain = false;
+async function takeTurns() {
+  if (turning) { turnAgain = true; return; }
+  turning = true;
+  try {
+    do {
+      turnAgain = false;
+      const held = jobs.get(turn.id);
+      if (!held || !yours(held)) {
+        const j = nextUp(line(), turn.laid);
+        turn.id = j?.id ?? null; turn.taken = false;
+        chrome.notifications.clear("turn");
+        if (j) {
+          turn.laid = null;
+          if (await here()) await take(j);
+          else tell(j.state === "ready" ? "ready" : "needs", j.state === "ready" ? `${j.company} is ready to submit` : `${j.company} needs you`, `${j.note} Click to go there.`, "turn");
+          draw();
+        }
+      }
+      await putBar();
+    } while (turnAgain);
+  } finally { turning = false; }
+}
+// Are you with the apply run right now? Then you're taken to the next form. Otherwise you get one pop-up, and nothing moves until you click it.
+const mine = new Set(); // every tab this run has used
+let watching = null;
+async function here() {
+  try {
+    const w = await chrome.windows.getLastFocused({ populate: true }), t = w.focused && w.tabs.find((x) => x.active);
+    if (!t) return false;
+    if (t.id === (await chrome.tabs.getCurrent()).id) return !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName) || document.activeElement.type === "checkbox";
+    const on = [...jobs.values()].find((x) => x.tab === t.id);
+    return mine.has(t.id) && !(on?.state === "working" && on.id === watching); // you pressed Show to watch this one being filled: you're not pulled away from it
+  } catch { return false; }
+}
+async function take(j) {
+  turn.id = j.id; turn.taken = true; j.quiet = false;
+  chrome.notifications.clear("turn");
+  await show(j);
+  // Some pages only draw their menus while they're in front. If it got stuck out of sight, it gets one more try now that you can see it.
+  if (j.retry && j.state === "needs" && !j.busy) { j.retry = false; j.looking = true; resume(j); }
+}
+function later(j) { j.later = ++turn.putOff; turn.laid = j.id; if (turn.id === j.id) turn.id = null; draw(); }
+// The note on the form itself: what it needs, and how many wait after it.
+async function putBar(force = false) {
+  const j = jobs.get(turn.id), rest = line().length - 1, busy = [...jobs.values()].filter((x) => x !== j && x.state === "working").length, good = j?.state === "ready";
+  const o = j && j.tab && turn.taken ? { good, title: j.looking ? `Trying ${j.company} again` : good ? `${j.company} is ready to submit` : `${j.company} needs you`,
+    note: j.looking ? "It got stuck while this page was out of sight. One moment." : good ? `Read it through, then press the site's own Submit button. ${j.note}` : j.note,
+    acts: j.looking ? [] : [...(good ? [["I submitted it", "sent"]] : j.onForm ? [] : [["Continue", "continue"]]), ...(rest > 0 ? [["Do this later", "later"]] : []), ["Skip this job", "skip"]],
+    more: [rest > 0 ? `${rest} more ${rest === 1 ? "is" : "are"} waiting after this one.` : "Nothing else is waiting for you.", busy ? `${busy} still being filled.` : ""].filter(Boolean).join(" ") } : null;
+  const key = JSON.stringify([o && j.tab, o]);
+  if (key === turn.key && !force) return;
+  turn.key = key;
+  const put = async (tab, x) => { try { const t = await chrome.tabs.get(tab); if (!isWeb(t.url) || isBoard(t.url)) return; if (x) await inject(tab, {}, ["lib/bar.js"]); await script({ target: { tabId: tab }, func: (v) => { globalThis.__jrBar?.(v); }, args: [x] }, 4000); } catch { /* the page is moving, or is gone: it's tried again in a moment */ } };
+  if (turn.bar && turn.bar !== (o && j.tab)) await put(turn.bar, null);
+  turn.bar = o ? j.tab : null;
+  if (o) await put(j.tab, o);
+}
+// You went to a waiting form yourself: that one is yours now.
+chrome.tabs.onActivated.addListener(({ tabId }) => { const j = [...jobs.values()].find((x) => x.tab === tabId); if (j && j.id !== turn.id && yours(j)) { take(j); draw(); } });
+chrome.windows.onFocusChanged.addListener((id) => { const j = jobs.get(turn.id); if (id === windowId && j && !turn.taken && yours(j)) take(j).then(draw); });
+
+// ---------- sharing ----------
+const files = limit(1); // the kept resumes are one list: two jobs must not rewrite it at once
+const build = limit(2); // new resumes and letters cost money, so only a few are ever under way when your daily limit is reached
+const inTurn = limit(1); // tabs are opened one after another
+// Two forms on one employer's site share a sign-in, so they take turns, with a pause between them.
+const cool = new Map(), ASKS = /human|[Ss]ign in|sign-up/;
+const hostOf = (j) => (isBoard(j.url) ? "" : siteOf(j.url));
+const inside = (j) => { const h = hostOf(j); return !!h && [...jobs.values()].some((x) => x !== j && x.inside && hostOf(x) === h); };
+// If one of them is waiting for you to sign in, the others wait too: you're asked once, not five times.
+const held = (j) => { const h = hostOf(j); return !!h && [...jobs.values()].some((x) => x !== j && x.tab && x.state === "needs" && ASKS.test(x.note) && hostOf(x) === h); };
+const siteTaken = (j) => cool.get(hostOf(j)) > Date.now() || inside(j) || held(j);
+function leave(j) { j.inside = false; const h = hostOf(j); if (h && j.state !== "waiting") cool.set(h, Date.now() + 2000 + Math.random() * 3000); }
 
 // ---------- tabs ----------
-let opening = 0; // tabs this page is opening itself right now
-async function open(j, url) {
+async function open(j, url, front = false) {
   j.opened = true; j.strayed = false;
-  opening++;
-  try { await openTab(j, url); } finally { opening--; }
+  await inTurn(() => openTab(j, url, front));
+  mine.add(j.tab);
   for (const x of jobs.values()) if (x !== j && x.child === j.tab) x.child = null;
 }
-async function openTab(j, url) {
-  if (j.tab) { await chrome.tabs.update(j.tab, { url, active: true }); return; }
+async function openTab(j, url, front) {
+  if (j.tab) { await chrome.tabs.update(j.tab, front ? { url, active: true } : { url }); return; }
   let t;
-  try { if (windowId) t = await chrome.tabs.create({ windowId, url, active: true }); } catch { windowId = null; }
+  try { if (windowId) t = await chrome.tabs.create({ windowId, url, active: front }); } catch { windowId = null; }
   if (!t) { const w = await chrome.windows.create({ url, focused: false, width: 1200, height: 900 }); windowId = w.id; t = w.tabs.find((x) => (x.pendingUrl || x.url || "").startsWith(new URL(url).origin)) || w.tabs.at(-1); } // Opera puts its own page first
   j.tab = t.id;
+  if (!tops.has(t.windowId)) { const [top] = await chrome.tabs.query({ active: true, windowId: t.windowId }); if (top) inFront(t.windowId, top.id); }
 }
 // Never read, fill or finish a page that is about another job.
 function mustBeOurs(j, tab) { if (!otherJob(j.url, tab.pendingUrl || tab.url)) return; j.strayed = true; letGo(j); throw stopped(gone(j)); }
 // Done with this job's tab: stop following it, but leave it open. Only you close tabs.
 function letGo(j) { j.tab = j.child = null; }
-// An Apply button may open a new tab: follow it. The browser also names the tab in front as the opener of the next job's tab, which
-// this page opened itself. Following that one put one job's resume on another job's form.
-const taken = (id) => [...jobs.values()].some((x) => x.tab === id);
-chrome.tabs.onCreated.addListener((t) => { if (opening || taken(t.id)) return; for (const j of jobs.values()) if (j.tab && t.openerTabId === j.tab) j.child = t.id; });
+// An Apply button may open a new tab: follow it. A new tab's "opener" can't be trusted for this: the browser may name whichever tab is in
+// front, which with several jobs open is another job. That would put one job's resume on another job's form. This event names the page
+// the link was really on, and stays silent about tabs this page opens itself.
+const tops = new Map(); // window: the tab in front, and the one before it
+const inFront = (windowId, tabId) => { const was = tops.get(windowId)?.now; if (was !== tabId) tops.set(windowId, { now: tabId, before: was }); };
+chrome.tabs.onActivated.addListener(({ windowId, tabId }) => inFront(windowId, tabId));
+chrome.webNavigation.onCreatedNavigationTarget.addListener(async ({ sourceTabId, tabId }) => {
+  for (const j of jobs.values()) if (j.tab === sourceTabId) {
+    j.child = tabId; mine.add(tabId);
+    await sleep(150);
+    const t = await chrome.tabs.get(tabId).catch(() => null), was = t && tops.get(t.windowId);
+    if (was?.now === tabId && was.before && was.before !== sourceTabId) await chrome.tabs.update(was.before, { active: true }).catch(() => {}); // a page out of sight brought its new tab to the front: put back what you had there
+  }
+});
 chrome.tabs.onRemoved.addListener((id) => {
   for (const j of jobs.values()) {
     if (j.child === id) j.child = null;
@@ -72,6 +160,7 @@ chrome.tabs.onRemoved.addListener((id) => {
     if (!j.tab && j.state === "ready") { j.closedTab = true; draw(); }
     else if (!j.tab && ["needs", "board"].includes(j.state)) { j.note = gone(j); draw(); }
   }
+  takeTurns();
 });
 
 // A page that hangs must not hang the run.
@@ -124,13 +213,13 @@ function calmFor(p, g, was, quietNet) {
   return CALM;
 }
 // Waits until the page has loaded and stopped changing. `from`: the page it must have moved on from. `was`: the boxes that page had.
-async function settled(j, from = "", was = "", ms = 30000) {
+async function settled(j, from = "", was = "", ms = 45000) {
   const now = () => performance.now(), end = now() + ms;
   let last = null, sig = null, since = 0, net = 0, netAt = 0, p = null;
   while (now() < end) {
     await sleep(120);
     if (!j.tab) throw stopped("You closed its tab");
-    if (j.child) { j.tab = j.child; j.child = null; last = p = sig = null; from = was = ""; continue; }
+    if (j.child) { j.tab = j.child; j.child = null; mine.add(j.tab); last = p = sig = null; from = was = ""; continue; }
     try {
       const g = await glance(j);
       if (g.sig !== sig) { sig = g.sig; since = now(); p = null; }
@@ -154,7 +243,8 @@ async function settled(j, from = "", was = "", ms = 30000) {
   return last && !last.empty ? look(j) : last; // time is up: whatever it shows now
 }
 
-const stopped = (why) => Object.assign(new Error(why), { needs: true });
+// `look`: it may only have failed because the page was out of sight.
+const stopped = (why, look = false) => Object.assign(new Error(why), { needs: true, look });
 const broken = (why) => Object.assign(new Error(why), { broken: true });
 // You said you applied while a job was still being worked on: every next step on it stops here.
 const OVER = () => Object.assign(new Error("You applied"), { over: true });
@@ -170,22 +260,27 @@ async function getResume(j, jd) {
 }
 async function makeResume(j, jd) {
   const text = [j.jd, jd].filter(Boolean).sort((a, b) => b.length - a.length)[0] || "";
-  if (jd !== EARLY) say(j, hasResume(j) ? "Getting its resume" : "Building the resume. This can take a minute or two.");
-  const r = await api("resume", { job_id: j.id, jd: jd === EARLY ? j.jd || "" : text.slice(0, 30000) });
+  const get = () => api("resume", { job_id: j.id, jd: jd === EARLY ? j.jd || "" : text.slice(0, 30000) });
+  if (jd !== EARLY) say(j, hasResume(j) ? "Getting its resume" : "Waiting for its resume to be built");
+  const r = hasResume(j) ? await get() : await build(() => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); say(j, "Building the resume. This can take a minute or two."); return get(); });
   run.cost += r.cost || 0;
   const file = { name: r.name, type: "application/pdf", data: toBase64(await api(`resume/${r.pdf_doc_id}`, null, { raw: true })), job: j.id, doc: r.pdf_doc_id, label: `${j.company}, ${j.title}` };
   // Keep your own resumes, and the 25 newest built ones. Older ones are still in Job Radar, and are fetched from there when picked.
-  const { resumes = [] } = await chrome.storage.local.get("resumes"), rest = resumes.filter((x) => x.job !== j.id), built = rest.filter((x) => x.job).slice(-24);
-  await chrome.storage.local.set({ resumes: [...rest.filter((x) => !x.job), ...built, file] });
+  await files(async () => {
+    const { resumes = [] } = await chrome.storage.local.get("resumes"), rest = resumes.filter((x) => x.job !== j.id), built = rest.filter((x) => x.job).slice(-24);
+    await chrome.storage.local.set({ resumes: [...rest.filter((x) => !x.job), ...built, file] });
+  });
   j.missing = r.missing || [];
   j.papers = r.papers || null;
   // The posting asks for a cover letter: have it written while the form opens.
-  if (j.papers?.asks.letter && !j.papers.letter && mode() !== "resume") j.lettered = api(`papers/${r.pdf_doc_id}/cover-letter`, {}).then((l) => { j.papers.letter = l; }, () => { /* the form asks again, and says why */ });
+  if (j.papers?.asks.letter && !j.papers.letter && mode() !== "resume") j.lettered = build(() => { if (run.stop && !j.mine) throw stopped(run.why); return api(`papers/${r.pdf_doc_id}/cover-letter`, {}); }).then((l) => { j.papers.letter = l; }, () => { /* the form asks again, and says why */ });
   return (j.resume = file);
 }
 
 // ---------- one job ----------
-const say = (j, text) => { j.note = text; $("#now").textContent = `${j.company}: ${text}`; draw(); };
+const count = (...s) => [...jobs.values()].filter((j) => s.includes(j.state)).length;
+const tally = () => { if (run.on && !run.stop && count("working")) $("#now").textContent = [`${count("working")} being filled`, line().length ? `${line().length} waiting for you` : ""].filter(Boolean).join(", "); };
+const say = (j, text) => { j.note = text; if (!run.on) $("#now").textContent = `${j.company}: ${text}`; draw(); };
 async function record(j, state, note = "", log = true) {
   j.state = state; j.note = note; j.closedTab = false;
   draw();
@@ -201,23 +296,27 @@ async function keep(j) {
   await chrome.storage.local.set({ history });
   drawHistory();
 }
-async function park(j, why) {
+async function park(j, why, look = false) {
+  const t = j.tab ? await chrome.tabs.get(j.tab).catch(() => null) : null;
+  j.parkUrl = t?.url || ""; j.retry = look && !!t && !t.active && j.tried !== t.url;
+  if (j.retry) j.tried = t.url;
+  j.since = j.rang = Date.now(); j.again = false;
+  j.quiet = run.stop && !j.mine; // you pressed Stop: it's in the list, but nothing calls you to it
   await record(j, "needs", why);
-  j.rang = Date.now(); j.again = false;
-  j.parkUrl = j.tab ? (await chrome.tabs.get(j.tab).catch(() => null))?.url : "";
-  tell("needs", `${j.company} needs you`, why, j.id);
 }
+// One reason ends the whole run, so it's told once, however many jobs run into it.
+function halt(why) { if (run.stop) return; run.stop = true; run.why = "The run was stopped. Press Continue to go on."; $("#now").textContent = "Stopped: " + why; tell("needs", "The apply run stopped", why); }
 async function guarded(j, work) {
   j.state = "working";
   try { await Promise.race([work(), new Promise((_, no) => { j.end = () => no(OVER()); })]); } catch (e) {
     if (j.over || e.over) return;
     if (await sentIt(j)) return applied(j);
     if (j.over) return;
-    if ([401, 402, 409, 429].includes(e.status) || e.offline) { run.stop = true; j.state = "waiting"; j.note = ""; $("#now").textContent = "Stopped: " + e.message; letGo(j); tell("needs", "The apply run stopped", e.message); draw(); return; }
+    if ([401, 402, 409, 429].includes(e.status) || e.offline) { halt(e.message); j.state = "waiting"; j.note = ""; letGo(j); draw(); return; }
     if (j.tab && !(await chrome.tabs.get(j.tab).catch(() => null))) j.tab = null; // closed a moment ago
     if (j.opened && !j.tab && !e.broken) return record(j, "needs", gone(j));
-    if (e.broken) { letGo(j); await record(j, "error", e.message); return ring("needs"); }
-    await park(j, e.message);
+    if (e.broken) { letGo(j); return record(j, "error", e.message); } // nothing for you to fix, so no pop-up: it's in the list below
+    await park(j, e.message, e.look);
   }
 }
 
@@ -228,6 +327,7 @@ async function sentIt(j) { try { return !!(j.tab && (j.reached || j.passed) && (
 function ahead(j) { if (j) j.found ??= api("resolve", { job_id: j.id }).catch(() => null); }
 
 async function start(j) {
+  j.inside = true;
   await guarded(j, async () => {
     say(j, "Finding the employer's own page");
     if (j.built && !j.resume) getResume(j, EARLY).catch(() => { /* asked for again when it's needed */ });
@@ -235,6 +335,8 @@ async function start(j) {
     j.found = null;
     Object.assign(j, { url: r.url, site: r.site, jd: r.jd });
     if (!isWeb(r.url)) throw broken("This job has no working link");
+    // It turned out to be on a site another job is using: back in line until that one is done.
+    if (!r.board && siteTaken(j)) { j.found = Promise.resolve(r); j.state = "waiting"; j.note = ""; return draw(); }
     if (r.board || isBoard(r.url)) {
       if (j.jd) await getResume(j, "");
       j.state = "board"; j.note = j.resume ? `Resume ready: ${j.resume.name}` : "";
@@ -244,13 +346,14 @@ async function start(j) {
     await open(j, r.url);
     await go(j);
   });
+  leave(j);
 }
 
 // Goes on from whatever page the job's tab is showing.
 async function go(j, from = "") {
   let last = from, was = "", idle = 0;
   for (let step = 0; step < 30; step++) {
-    if (run.stop && !j.mine) throw stopped("Stopped by you. Press Continue to go on.");
+    if (run.stop && !j.mine) throw stopped(run.why);
     const p = await settled(j, last, was);
     was = "";
     if (!p || p.empty) throw broken(p?.why || "The page never finished loading");
@@ -262,13 +365,13 @@ async function go(j, from = "") {
     if (p.wall) throw stopped("The site wants to check that you're human");
     if (p.done && (j.passed || j.reached)) return applied(j);
     if (p.password) { await signIn(j, p); last = ""; continue; }
-    j.signing = "";
+    j.signing = ""; j.onForm = p.form;
     if (p.jd?.length > Math.max(300, j.reached || j.passed ? Infinity : (j.read || "").length)) j.read = p.jd; // the fullest version seen before the form
     if (mode() === "resume") { await getResume(j, p.jd); letGo(j); return finish(j, "resume", `Resume ready: ${j.resume.name}`); }
     if (p.form) {
       j.reached = true; // you may finish it yourself from here on
       const resume = await getResume(j, j.read || p.jd), left = await fill(j, p, resume);
-      if (left.needs.length) throw stopped(`${left.needs.length} left for you: ${left.needs.slice(0, 3).join("; ")}`);
+      if (left.needs.length) throw stopped(`${left.needs.length} left for you: ${left.needs.slice(0, 3).join("; ")}`, left.left.some((x) => x.must && /didn't|^No option|cleared this/.test(x.why)));
       if (left.short && !j.extras) { j.extras = true; throw stopped(`${left.short} Add it yourself, or press Continue to go on without it.`); }
       if (left.extras && !j.extras) { j.extras = true; throw stopped(`The resume box also asks for your ${left.extras}. Add that, or press Continue to go on without it.`); }
       if (left.leftover && j.leftover !== left.leftover) { j.leftover = left.leftover; throw stopped(`The page also holds ${left.leftover}, from another application. Remove it there, then press Continue.`); }
@@ -280,9 +383,9 @@ async function go(j, from = "") {
       say(j, "Going to the next page");
       if (!(await press(j, now.frame, "openNext")) || (await moved(j, last)) === false) {
         const err = await press(j, now.frame, "errors");
-        throw stopped(err?.length ? `The site says: ${err.join(" ")}` : "The page didn't move on. Have a look at it.");
+        throw stopped(err?.length ? `The site says: ${err.join(" ")}` : "The page didn't move on. Have a look at it.", !err?.length);
       }
-      idle = 0; last = "";
+      idle = 0; last = ""; j.looking = false;
       continue;
     }
     if (j.passed) { // past the form: a review page, or a page with nothing to fill
@@ -293,14 +396,17 @@ async function go(j, from = "") {
       await getResume(j, j.read || p.jd);
       say(j, `Pressing "${p.apply}"`);
       // Some Apply buttons open a pop-up, which the browser blocks here. Open that address in this tab instead.
-      await script({ target: { tabId: j.tab, frameIds: [p.frame] }, world: "MAIN", func: () => { const was = window.open; window.open = (u) => { if (u) top.location.assign(new URL(u, location.href)); return null; }; setTimeout(() => (window.open = was), 5000); } });
+      await script({ target: { tabId: j.tab, frameIds: [p.frame] }, world: "MAIN", func: () => { const was = window.open; window.open = (u) => { if (u) top.location.assign(new URL(u, location.href)); return null; }; 
+        const here = (e) => { const x = e.target.closest?.("a[target],form[target]"); if (x) x.target = "_self"; }; // the same for a link or a form that wants a new tab
+        addEventListener("click", here, true); addEventListener("submit", here, true);
+        setTimeout(() => { window.open = was; removeEventListener("click", here, true); removeEventListener("submit", here, true); }, 5000); } });
       const r = await press(j, p.frame, "openApply");
       if (r?.href) await chrome.tabs.update(j.tab, { url: r.href });
       idle++; was = p.key;
       if (!(await moved(j, p.sig, 8000))) last = ""; else last = p.sig;
       continue;
     }
-    throw stopped("I couldn't find the application form or an Apply button on this page");
+    throw stopped("I couldn't find the application form or an Apply button on this page", true);
   }
   throw stopped("This application has more pages than expected");
 }
@@ -375,26 +481,38 @@ async function ready(j, p) {
     if (r) { n = r.wrong.length; j.pages = [...(j.pages || []).filter((x) => !x.review), { name: "Review", review: true, matched: r.ok.length, left: r.wrong.map((w) => ({ q: w.q, why: /^No answer/.test(w.why) ? w.why : "Differs from your details" })) }].slice(-12); }
     else await script({ target: { tabId: j.tab, frameIds: [p.frame] }, func: () => globalThis.__jobFormFiller?.last() });
   } catch { /* the page can't be checked, so it's yours to read */ }
-  j.passed = true; j.readyUrl = p.url;
+  j.passed = true; j.readyUrl = p.url; j.since = Date.now(); j.quiet = false;
   const look2 = n ? `${n} to check on the review page` : "";
   await record(j, "ready", [look2, j.resume ? `Resume: ${j.resume.name}` : ""].filter(Boolean).join(" · "));
-  tell("ready", `${j.company} is ready`, `${look2 ? `${look2}. ` : ""}Read it through and press Submit. ${j.title}`, j.id);
 }
-async function applied(j) { await record(j, "applied", "The site confirmed your application"); chrome.notifications.clear(String(j.id)); ring("ready").catch(() => {}); }
+async function applied(j) { await record(j, "applied", "The site confirmed your application"); if (!line().length) ring("ready").catch(() => {}); }
 function finish(j, state, note) { j.state = state; j.note = note; draw(); }
 
-function resume(j) {
-  if (!["needs", "ready", "board"].includes(j.state) || j.busy) return;
-  j.busy = true; j.mine = true; j.note = "Next in line";
+// You asked for this one, so it doesn't wait for a free place, only for another form on the same site.
+function pressed(j, work) {
+  j.busy = j.mine = true; j.quiet = false; j.later = 0;
+  if (turn.id === j.id && !j.looking) turn.id = null; // you've done your part: on to the next one while this goes on by itself
+  guarded(j, async () => {
+    while (inside(j)) { say(j, "Waiting for the other form on this site"); await sleep(400); if (j.over) throw OVER(); }
+    j.inside = true;
+    await work();
+  }).finally(() => { leave(j); j.busy = j.mine = j.looking = false; if (!run.on && !count("working")) $("#now").textContent = ""; draw(); });
   draw();
-  inLane(() => guarded(j, () => go(j))).finally(() => { j.busy = false; j.mine = false; draw(); });
 }
-chrome.runtime.onMessage.addListener((m, from, reply) => { if (m?.type === "sleep") { sleep(Math.min(m.ms, 5000)).then(() => reply("awake")); return true; } if (m?.type === "continue") for (const j of jobs.values()) if (j.tab && j.tab === from.tab?.id) resume(j); });
+function resume(j) { if (["needs", "ready", "board"].includes(j.state) && !j.busy) pressed(j, () => go(j)); }
+const ACTS = { continue: resume, later, skip: (j) => set(j, "skipped", ""), sent: (j) => markSent(j) };
+chrome.runtime.onMessage.addListener((m, from, reply) => {
+  if (m?.type === "sleep") { sleep(Math.min(m.ms, 5000)).then(() => reply("awake")); return true; }
+  const act = m?.type === "continue" ? "continue" : m?.type === "turn" && Object.hasOwn(ACTS, m.act) ? m.act : "";
+  if (act === "continue") for (const j of jobs.values()) if (j.looking && j.tab === from.tab?.id) { j.looking = false; draw(); return; } // it's already going on
+  if (act) for (const j of jobs.values()) if (j.tab && j.tab === from.tab?.id && ["needs", "ready"].includes(j.state)) ACTS[act](j);
+});
 
 // ---------- watching the tabs that wait for you ----------
 async function watch() {
   for (;;) {
     await sleep(3000);
+    if (turn.taken) await putBar(true); // the page may have been loaded again since
     for (const j of jobs.values()) {
       if (j.busy) continue;
       if (j.state === "board" && j.tab) {
@@ -407,10 +525,10 @@ async function watch() {
       try {
         const p = await look(j);
         if (p.done && (j.passed || j.reached)) await applied(j);
-        else if (j.state === "needs" && /human|[Ss]ign in|sign-up/.test(j.note) && !p.wall && !p.password && !p.empty && !p.board && !p.loading) resume(j);
+        else if (j.state === "needs" && ASKS.test(j.note) && !p.wall && !p.password && !p.empty && !p.board && !p.loading) resume(j);
         else if (j.state === "needs" && j.signing === "made" && p.password && !p.login?.signup && !p.loading && p.sig !== j.madeSig) { j.madeSig = p.sig; j.signedOut = false; resume(j); } // your new account is made: sign in with it
         else if (j.state === "needs" && p.form && !p.loading && (p.url !== j.parkUrl || /^I couldn't find/.test(j.note))) resume(j); // you moved it on yourself
-        else if (j.state === "needs" && Date.now() - j.rang > 6e5 && !j.again) { j.again = true; tell("needs", `${j.company} is still waiting`, j.note, j.id); }
+        else if (j.state === "needs" && j.id === turn.id && Date.now() - j.rang > 6e5 && !j.again && !(await here())) { j.again = true; tell("needs", `${j.company} is still waiting`, j.note, "turn"); }
       } catch { if (j.strayed && !j.tab) { j.note = gone(j); draw(); } /* otherwise the page is moving */ }
     }
   }
@@ -419,6 +537,7 @@ async function watch() {
 // ---------- the run ----------
 const mode = () => $("#mode").value;
 const parked = () => [...jobs.values()].filter((j) => j.tab && ["needs", "ready"].includes(j.state)).length;
+const SETTLE = 400; // between two starts, so five pages don't load in the same instant
 async function begin() {
   const chosen = inOrder([...jobs.values()]).filter((j) => j.pick && j.state === "waiting");
   if (!chosen.length) return toast("Select at least one job first");
@@ -426,29 +545,27 @@ async function begin() {
   if (!(await chrome.permissions.request({ origins: ["https://*/*"] }))) return toast("Without that permission I can't open the employers' sites");
   const { profile } = await chrome.storage.local.get("profile");
   if (!profile?.basics?.firstName && mode() === "fill") return chrome.runtime.openOptionsPage();
-  Object.assign(run, { on: true, stop: false, id: crypto.randomUUID(), cost: 0, all: chosen });
+  Object.assign(run, { on: true, stop: false, why: "Stopped by you. Press Continue to go on.", id: crypto.randomUUID(), cost: 0, all: chosen });
   ring("ready").catch(() => {});
   draw();
-  let told = false;
-  for (const [i, j] of chosen.entries()) {
-    while (!run.stop && parked() >= +$("#cap").value) {
-      $("#now").textContent = `${parked()} forms are waiting for you. I'll go on when one is finished.`;
-      if (!told) { tell("needs", "Forms are waiting for you", "Submit or skip one and I'll go on."); told = true; }
-      await sleep(2000);
-    }
-    if (run.stop) break;
-    if (j.state !== "waiting") continue; // you skipped it or marked it expired while others were being filled
-    told = false;
-    const next = chosen.slice(i + 1).find((x) => x.state === "waiting");
-    ahead(next);
-    await inLane(() => start(j));
-    // Two forms in a row on one employer's site get a pause between them. Another site doesn't need one.
-    if (!run.stop && next) await sleep(siteOf((await next.found)?.url) === siteOf(j.url) ? 2000 + Math.random() * 3000 : 300);
+  const going = new Set();
+  for (;;) {
+    const left = chosen.filter((j) => j.state === "waiting"); // you may have skipped some while others were being filled
+    if (run.stop || (!left.length && !going.size)) break;
+    const space = room({ working: going.size, parked: parked(), width: +$("#width").value, cap: +$("#cap").value }), j = space ? nextJob(left, siteTaken) : null;
+    if (j) {
+      const p = start(j).finally(() => going.delete(p));
+      going.add(p);
+      ahead(left.find((x) => x !== j && x.state === "waiting"));
+    } else if (left.length && !going.size) $("#now").textContent = space ? (left.some(held) ? `${left.length} more on a site you need to sign in to first.` : "Pausing between two forms on one site.") : `${parked()} forms are open and waiting for you. I'll go on when one is finished.`;
+    await sleep(SETTLE);
   }
+  await Promise.allSettled([...going]);
   run.on = false;
+  if (run.stop && $("#now").textContent === "Stopping after this step") $("#now").textContent = "Stopped. The forms that were open are in the lists below.";
   const all = chosen.map((j) => j.state), n = (s) => all.filter((x) => x === s).length;
   const end = `${n("ready") + n("applied")} filled, ${n("needs")} need you, ${n("board")} to open yourself, ${n("closed")} closed, ${n("error")} not working${n("resume") ? `, ${n("resume")} resumes built` : ""}.${run.cost ? ` Resumes cost $${run.cost.toFixed(2)}.` : ""}`;
-  if (!run.stop) { $("#now").textContent = "Done. " + end; tell("end", "Apply run finished", end); }
+  if (!run.stop) { $("#now").textContent = "Done. " + end; if (!line().length) tell("end", "Apply run finished", end); } // with forms still in line, the line itself keeps you going
   try { await api("summary", { run: run.id }); report = (await api("report?days=7")).jobs; } catch { /* the page already shows it */ }
   draw();
 }
@@ -461,27 +578,27 @@ const link = (j) => (isWeb(j.url) ? h("a", { href: j.url, target: "_blank", rel:
 // Built already, or not yet. A built one is used again at no cost.
 const hasResume = (j) => !!(j.resume || (j.built ?? j.resume_id));
 const tag = (j) => h("b", hasResume(j) ? { className: "tag yes", textContent: "Resume built" } : { className: "tag", textContent: "No resume yet" });
-const row = (j, ...acts) => h("li", {}, h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`, h("small", {}, [j.note, (j.locations || [])[0]].filter(Boolean).join(" · "), " ", link(j)), ["needs", "ready", "board"].includes(j.state) && jobs.has(j.id) ? tag(j) : ""), h("div", {}, ...acts));
+const row = (j, ...acts) => h("li", {}, h("span", {}, turn.id === j.id ? h("b", { className: "tag now", textContent: "Your turn" }) : "", turn.id === j.id ? " " : "", h("strong", { textContent: j.title }), ` · ${j.company}`, h("small", {}, [j.note, (j.locations || [])[0]].filter(Boolean).join(" · "), " ", link(j)), ["needs", "ready", "board"].includes(j.state) && jobs.has(j.id) ? tag(j) : ""), h("div", {}, ...acts));
 // Straight from the list nothing was opened, so there is nothing to add to "What happened on each form".
 const set = async (j, state, note) => { const log = j.state !== "waiting"; j.pick = false; j.state = state; letGo(j); await record(j, state, note, log); toast(state === "closed" ? "Marked as expired" : "Skipped"); };
 const skip = (j) => button("Skip", () => set(j, "skipped", ""));
 const expired = (j) => button("Already expired", () => set(j, "closed", "You marked it as expired"));
 const back = (j) => button("Put back", async () => { jobs.set(j.id, j); await record(j, "needs", "Put back in the list", false); Object.assign(j, { state: "waiting", note: "", passed: false, reached: false, read: "" }); draw(); });
-const sent = (j) => button("I applied", async () => {
+const sent = (j) => button("I applied", () => markSent(j));
+async function markSent(j) {
   const log = j.state !== "waiting";
   jobs.set(j.id, j); j.over = true; j.pick = false; j.end?.();
-  chrome.notifications.clear(String(j.id));
   await record(j, "applied", "You marked it as applied", log);
   toast("Marked as applied in Job Radar");
-});
+}
 function paste(j) {
   return button("Paste description", (e) => {
     const li = e.target.closest("li"), t = h("textarea", { placeholder: "Paste the job description here", ariaLabel: "Job description" });
     e.target.replaceWith(button("Build resume", () => {
       if (t.value.trim().length < 300) return toast("That's too short to build a resume from");
-      j.jd = t.value.trim(); j.busy = true;
+      j.jd = t.value.trim();
       const was = j.state;
-      inLane(() => guarded(j, async () => { await getResume(j, ""); finish(j, was, `Resume ready: ${j.resume.name}`); })).finally(() => { j.busy = false; draw(); });
+      pressed(j, async () => { await getResume(j, ""); finish(j, was, `Resume ready: ${j.resume.name}`); });
     }));
     li.append(t); t.focus();
   });
@@ -493,11 +610,13 @@ const wordsOf = (j) => (j.words ??= [j.title, j.company, ...(j.locations || [])]
 const matches = (j) => { const q = $("#find").value.trim().toLowerCase(); return j.state === "working" || postedWithin($("#posted").value, j.posted_at) && (!$("#built").value || ($("#built").value === "yes") === hasResume(j)) && wordsOf(j).includes(q); };
 const headings = new Map();
 function draw() {
+  takeTurns(); tally();
   if (document.activeElement?.tagName === "TEXTAREA") return; // don't wipe a description you're pasting
   const by = (...s) => [...jobs.values()].filter((j) => s.includes(j.state));
   const put = (id, list, make, empty = "") => { $("#" + id).replaceChildren(...(list.length ? list.map(make) : empty ? [h("li", { textContent: empty })] : [])); const s = $("#s-" + id); if (s && !empty) s.hidden = !list.length; };
-  put("needs", by("needs"), (j) => row(j, ...(j.tab ? [button("Show", () => show(j)), button("Continue", () => resume(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
-  put("ready", by("ready"), (j) => row(j.closedTab ? { ...j, note: gone(j) } : j, ...(j.tab ? [button("Show", () => show(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
+  const queued = (state) => [...inLineOrder(by(state))].sort((a, b) => (b.id === turn.id) - (a.id === turn.id));
+  put("needs", queued("needs"), (j) => row(j, ...(j.tab ? [button("Show", () => take(j).then(draw)), button("Continue", () => resume(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
+  put("ready", queued("ready"), (j) => row(j.closedTab ? { ...j, note: gone(j) } : j, ...(j.tab ? [button("Show", () => take(jobs.get(j.id)).then(draw), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
   put("boards", by("board"), (j) => row(j, button("Open", () => openBoard(j), "go"), ...(j.resume ? [] : [paste(j)]), sent(j), skip(j), expired(j)));
   const waiting = inOrder(by("waiting", "working")), found = waiting.filter(matches);
   const item = (j) => {
@@ -509,7 +628,7 @@ function draw() {
     return line.li;
   };
   const make = (j, about, key) => { const box = h("input", { type: "checkbox", onchange: (e) => { j.pick = e.target.checked; draw(); } }); return { key, box, li: h("li", {}, h("label", { className: "pick" }, box, h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
-    h("small", {}, about, " ", link(j)), tag(j))), h("div", {}, sent(j), ...(j.state === "waiting" ? [skip(j), expired(j)] : j.tab ? [button("Show", () => show(j))] : []))) }; };
+    h("small", {}, about, " ", link(j)), tag(j))), h("div", {}, sent(j), ...(j.state === "waiting" ? [skip(j), expired(j)] : j.tab ? [button("Show", () => { watching = j.id; show(j); })] : []))) }; };
   const rows = [["working", "Working on it now"], ...GROUPS].flatMap(([key, name]) => { const of = found.filter((j) => (j.state === "working" ? "working" : group(j.posted_at)) === key); return of.length ? [{ name, count: of.length }, ...of] : []; });
   const heading = (x) => { const key = `${x.name}|${x.count}`; if (!headings.has(key)) headings.set(key, h("li", { className: "group" }, h("h3", { textContent: x.name }), h("small", { textContent: `${x.count} ${x.count === 1 ? "job" : "jobs"}` }))); return headings.get(key); };
   const now = rows.map((x) => (x.name ? heading(x) : item(x)));
@@ -533,8 +652,8 @@ function draw() {
   $("#stop").hidden = !run.on; $("#mode").disabled = $("#refresh").disabled = run.on;
   $("#notice").textContent = mode() === "fill" ? "Your resume and details are put into each employer's form. Some sites save them as they're filled in, before you submit." : "Opens each job, reads the description, builds the resume and adds it to this extension. No form is filled.";
 }
-async function openBoard(j) { await open(j, j.url); chrome.windows.update(windowId, { focused: true }).catch(() => {}); }
-function reopen(j) { j.closedTab = false; j.passed = j.reached = false; j.state = "needs"; j.busy = true; j.mine = true; inLane(() => guarded(j, async () => { await open(j, j.url); await go(j); })).finally(() => { j.busy = false; j.mine = false; draw(); }); }
+async function openBoard(j) { await open(j, j.url, true); show(j); }
+function reopen(j) { j.closedTab = false; j.passed = j.reached = false; j.state = "needs"; pressed(j, async () => { await open(j, j.url, true); await show(j); await go(j); }); }
 
 // ---------- what happened ----------
 const STATE = { applied: "Applied", ready: "Filled, waiting for you to submit", needs: "Needs you", closed: "Closed", error: "Didn't work", skipped: "Skipped", board: "Yours to open" };
@@ -578,7 +697,7 @@ async function load() {
   draw();
 }
 $("#start").onclick = begin;
-$("#stop").onclick = () => { run.stop = true; $("#now").textContent = "Stopping after this step"; };
+$("#stop").onclick = () => { run.stop = true; draw(); $("#now").textContent = "Stopping after this step"; };
 $("#sound").onclick = () => tell("needs", "This is the sound", "You'll hear this when a form needs you.");
 $("#refresh").onclick = $("#abroad").onchange = load;
 $("#details").onclick = () => chrome.runtime.openOptionsPage();

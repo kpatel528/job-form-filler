@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Form Filler",
-  "version": "3.1.9",
+  "version": "3.2.0",
   "description": "Works through your Job Radar list: opens each job, gets a tailored resume, fills the form. You press Submit.",
   "permissions": [
     "activeTab",
@@ -10,7 +10,8 @@
     "notifications",
     "scripting",
     "storage",
-    "tabs"
+    "tabs",
+    "webNavigation"
   ],
   "host_permissions": [
     "https://*.greenhouse.io/*",

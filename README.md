@@ -24,7 +24,7 @@ To see the guide again, right-click the extension's icon and choose **How to use
 1. In your [Job Radar](https://github.com/kpatel528/job-radar-app), open **Settings, Extension** and make a key. On this extension's **My details** page, enter your Job Radar's address and the key under **Job Radar** and press **Connect**. The browser asks for permission to reach that address.
 2. Answer the questions on **My details**. Every blank one is a question a form will stop at.
 3. Right-click the extension's icon and choose **Open the apply queue**. Tick some jobs and press **Start**. The browser asks once for permission to open employers' sites.
-4. Keep that tab open. You hear a sound and get a notification when a form needs you or is ready to submit. **Test the sound** shows you which. On a Mac, notifications must be allowed for your browser in System Settings.
+4. Keep that tab open. Up to five jobs are filled side by side, each in its own tab. When one needs you, you're taken to it, or get a sound and one pop-up if you're doing something else. The rest wait in line without a sound, and you go to the next one once you press Continue, submit or skip. **Do this later** puts a form at the end of the line. Two jobs on one employer's site take turns. On a Mac, notifications must be allowed for your browser in System Settings.
 5. If part of a description is behind "Show more", it is opened first, so the resume is built from the whole text. Every job in the list says **Resume built** or **No resume yet**, and you can show only one kind.
 6. Closed and broken links are listed at the bottom of the page and in Job Radar's Discord message.
 
@@ -68,7 +68,7 @@ Details, resumes, remembered answers and the job-site password are stored unencr
 
 ## For developers
 
-`lib/resume.js` reads the resume, `lib/match.js` decides what a question means, `fill.js` works on the page, `lib/page.js` finds Apply and Next, `lib/signin.js` fills sign-in pages, `lib/when.js` groups jobs by posting date, `lib/guard.js` decides who may ask the background part for what, and `queue.js` runs the queue. There is no build step and nothing to install. Run the tests with `node --test tests/*.mjs`. `tests/bench/` times the extension on made-up forms: serve this folder, open `tests/bench/index.html`, and run `await bench.all("/")` in the console. `node tools/package.mjs` makes the zip a browser store takes. PDF reading uses Mozilla's pdf.js 6.5.438, legacy build (Apache 2.0, in `vendor/`).
+`lib/resume.js` reads the resume, `lib/match.js` decides what a question means, `fill.js` works on the page, `lib/page.js` finds Apply and Next, `lib/signin.js` fills sign-in pages, `lib/when.js` groups jobs by posting date, `lib/line.js` decides which form is yours next and which job may start, `lib/bar.js` is the note on that form, `lib/guard.js` decides who may ask the background part for what, and `queue.js` runs the queue. There is no build step and nothing to install. Run the tests with `node --test tests/*.mjs`. `tests/bench/` times the extension on made-up forms: serve this folder, open `tests/bench/index.html`, and run `await bench.all("/")` in the console. `node tools/package.mjs` makes the zip a browser store takes. PDF reading uses Mozilla's pdf.js 6.5.438, legacy build (Apache 2.0, in `vendor/`).
 
 ## Licence
 

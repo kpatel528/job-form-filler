@@ -21,7 +21,7 @@ test("the manifest stays locked down", () => {
   const m = JSON.parse(read("manifest.json")), csp = m.content_security_policy.extension_pages;
   assert.match(csp, /default-src 'none'; script-src 'self';/); assert.ok(!/unsafe-eval|script-src[^;]*(http|unsafe)/.test(csp));
   assert.ok(!m.externally_connectable && !m.web_accessible_resources && !m.content_scripts);
-  assert.deepEqual(m.permissions, ["activeTab", "alarms", "contextMenus", "notifications", "scripting", "storage", "tabs"]);
+  assert.deepEqual(m.permissions, ["activeTab", "alarms", "contextMenus", "notifications", "scripting", "storage", "tabs", "webNavigation"]);
   assert.ok(m.host_permissions.every((h) => /^https:\/\/[^/]*[a-z-]+\.[a-z]+\/\*$/.test(h)));
 });
 test("the panel's size and place are numbers, and nothing else is kept", () => {
