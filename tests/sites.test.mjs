@@ -1,5 +1,5 @@
 import test from "node:test"; import assert from "node:assert/strict"; import fs from "node:fs";
-import { BOARDS, canSignIn, countryOf, isBanned, isBoard } from "../lib/sites.js";
+import { BOARDS, canSignIn, countryOf, isBanned, isBoard, otherJob } from "../lib/sites.js";
 test("boards are recognised by host, not by text in the link", () => {
   for (const u of ["https://ca.linkedin.com/jobs/1", "https://jobright.ai/x", "https://csjobs.ca/a", "https://www.indeed.com/v"]) assert.ok(isBanned(u) && isBoard(u), u);
   assert.ok(isBoard("https://www.glassdoor.ca/x") && !isBanned("https://www.glassdoor.ca/x"));
@@ -37,4 +37,10 @@ test("the saved password only ever goes to known application systems, over https
 test("only wording that opens the rest of a description counts as Show more", () => {
   for (const t of ["Show more", "Read more", "See more...", "Show more ▾", "View full job description", "Read the full description", "Expand description", "Continue reading", "Voir plus", "+ Show more"]) assert.ok(P.MORE.test(t), t);
   for (const t of ["Show less", "See all jobs", "Show more jobs", "View all", "More", "Learn more", "Apply now", "Submit", "Next", "Load more results", "Read more reviews", "Continue"]) assert.ok(!P.MORE.test(t), t);
+});
+test("a page with another job's number is never taken for this job's", () => {
+  const w = "https://northbank.wd3.myworkdayjobs.com/en-US/Campus/job/Toronto/", mine = w + "Trade-Desk-Support-Analyst----4-Months_R100031609-2";
+  assert.ok(otherJob(mine, w + "Business-Analyst----4-Months_R100031168-1/apply/applyManually"));
+  for (const u of [mine + "/apply", mine.replace("-2", ""), mine.replace("-2", "-3"), "https://northbank.wd3.myworkdayjobs.com/en-US/Campus/userHome", "https://northbank.wd3.myworkdayjobs.com/login?x=1", ""]) assert.ok(!otherJob(mine, u), u);
+  assert.ok(!otherJob("https://jobs.lever.co/acme/1", w + "X_R100031168")); // no number to go by
 });

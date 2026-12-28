@@ -9,7 +9,7 @@
 <div id="pop"></div>
 <script>
 const SLOW = +(new URLSearchParams(location.search).get("slow") || 1), wait = (ms) => new Promise((r) => setTimeout(r, ms * SLOW));
-const LIST = ["Python (Programming Language)", "Python Scripting Tools", "PostgreSQL", "Structured Query Language (SQL)", "SQL Tuning", "JavaScript", "JavaScript Libraries", "TypeScript", "React.js", "Docker", "Docker Swarm", "Kubernetes", "Git", "GitHub", "REST API", "C++", "C (Programming Language)", "Machine Learning", "PyTorch", "Pandas", "FastAPI"];
+const LIST = ["Python (Programming Language)", "Python Scripting Tools", "PostgreSQL", "Structured Query Language (SQL)", "SQL Tuning", "JavaScript", "JavaScript Libraries", "TypeScript", "React.js", "Docker", "Docker Swarm", "Kubernetes", "Git", "GitHub", "REST API", "C++", "C (Programming Language)", "Machine Learning", "PyTorch", "Pandas", "FastAPI", "Microsoft Excel", "Microsoft Applications (Excel)", "Excel-DNA", "ExcelToCI", "Microsoft Power BI", "K-Means Clustering", "Bash (Scripting Language)", "React Native"];
 if (new URLSearchParams(location.search).get("some")) setTimeout(() => { chosen.add("PostgreSQL"); tags(); });
 const DELAY = [700, 1500, 400, 2600, 900, 1900], chosen = new Set(); let n = 0, run = 0, shownRows = [], clicks = 0;
 window.log = [];

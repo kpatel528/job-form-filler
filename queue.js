@@ -2,7 +2,7 @@
 // It can press Apply and Next (lib/page.js). It can sign in on a few known application systems
 // (lib/signin.js). It has no code that presses Submit or Create Account, or that gets past a CAPTCHA.
 import { api, radar, toBase64 } from "./lib/radar.js";
-import { canSignIn, countryOf, isBoard, isWeb, siteOf } from "./lib/sites.js";
+import { canSignIn, countryOf, isBoard, isWeb, otherJob, siteOf } from "./lib/sites.js";
 import { GROUPS, age, group, inOrder, within as postedWithin } from "./lib/when.js";
 
 const $ = (s) => document.querySelector(s);
@@ -42,18 +42,28 @@ let lane = Promise.resolve();
 function inLane(fn) { const p = lane.then(fn, fn); lane = p.catch(() => {}); return p; }
 
 // ---------- tabs ----------
+let opening = 0; // tabs this page is opening itself right now
 async function open(j, url) {
-  j.opened = true;
+  j.opened = true; j.strayed = false;
+  opening++;
+  try { await openTab(j, url); } finally { opening--; }
+  for (const x of jobs.values()) if (x !== j && x.child === j.tab) x.child = null;
+}
+async function openTab(j, url) {
   if (j.tab) { await chrome.tabs.update(j.tab, { url, active: true }); return; }
   let t;
   try { if (windowId) t = await chrome.tabs.create({ windowId, url, active: true }); } catch { windowId = null; }
   if (!t) { const w = await chrome.windows.create({ url, focused: false, width: 1200, height: 900 }); windowId = w.id; t = w.tabs.find((x) => (x.pendingUrl || x.url || "").startsWith(new URL(url).origin)) || w.tabs.at(-1); } // Opera puts its own page first
   j.tab = t.id;
 }
+// Never read, fill or finish a page that is about another job.
+function mustBeOurs(j, tab) { if (!otherJob(j.url, tab.pendingUrl || tab.url)) return; j.strayed = true; letGo(j); throw stopped(gone(j)); }
 // Done with this job's tab: stop following it, but leave it open. Only you close tabs.
 function letGo(j) { j.tab = j.child = null; }
-// An Apply button may open a new tab: follow it.
-chrome.tabs.onCreated.addListener((t) => { for (const j of jobs.values()) if (j.tab && t.openerTabId === j.tab) j.child = t.id; });
+// An Apply button may open a new tab: follow it. The browser also names the tab in front as the opener of the next job's tab, which
+// this page opened itself. Following that one put one job's resume on another job's form.
+const taken = (id) => [...jobs.values()].some((x) => x.tab === id);
+chrome.tabs.onCreated.addListener((t) => { if (opening || taken(t.id)) return; for (const j of jobs.values()) if (j.tab && t.openerTabId === j.tab) j.child = t.id; });
 chrome.tabs.onRemoved.addListener((id) => {
   for (const j of jobs.values()) {
     if (j.child === id) j.child = null;
@@ -92,6 +102,7 @@ async function glance(j) {
 async function look(j) {
   if (j.over) throw OVER();
   const tab = await chrome.tabs.get(j.tab), no = shut(tab);
+  mustBeOurs(j, tab);
   if (no) return no;
   const seen = await ask(j, () => { if (globalThis.__jrPage === undefined) return "new"; try { return globalThis.__jrPage?.look(); } catch (e) { return { failed: e.message }; } });
   const bad = seen.find((r) => r.frameId === 0 && r.result?.failed), all = seen.filter((r) => r.result && !r.result.failed);
@@ -148,7 +159,7 @@ const broken = (why) => Object.assign(new Error(why), { broken: true });
 // You said you applied while a job was still being worked on: every next step on it stops here.
 const OVER = () => Object.assign(new Error("You applied"), { over: true });
 // Closing a tab never takes a job off the list. Only you know whether you had sent it.
-const gone = (j) => (j.reached || j.passed ? "Its tab is closed. Did you submit it?" : "Its tab is closed. Open it again, or skip it.");
+const gone = (j) => (j.strayed ? "Its tab now shows another job, so I left it alone. Open this one again." : j.reached || j.passed ? "Its tab is closed. Did you submit it?" : "Its tab is closed. Open it again, or skip it.");
 
 // ---------- resume ----------
 const EARLY = Symbol("early"); // asked for before the page is open, for a job whose resume is already built
@@ -260,6 +271,7 @@ async function go(j, from = "") {
       if (left.needs.length) throw stopped(`${left.needs.length} left for you: ${left.needs.slice(0, 3).join("; ")}`);
       if (left.short && !j.extras) { j.extras = true; throw stopped(`${left.short} Add it yourself, or press Continue to go on without it.`); }
       if (left.extras && !j.extras) { j.extras = true; throw stopped(`The resume box also asks for your ${left.extras}. Add that, or press Continue to go on without it.`); }
+      if (left.leftover && j.leftover !== left.leftover) { j.leftover = left.leftover; throw stopped(`The page also holds ${left.leftover}, from another application. Remove it there, then press Continue.`); }
       if (left.resumeBox && !left.resumeOn) throw stopped(`Add the resume yourself: ${resume.name}`);
       const now = await look(j);
       if (!now.next) return ready(j, p);
@@ -299,6 +311,7 @@ async function moved(j, sig, ms = 15000) {
 }
 async function fill(j, p, resume) {
   if (j.lettered) { say(j, "Writing the cover letter this job asks for"); await j.lettered; j.lettered = null; }
+  mustBeOurs(j, await chrome.tabs.get(j.tab));
   say(j, "Filling the form");
   await inject(j.tab, { frameIds: [p.frame] }, ["lib/match.js", "fill.js"]);
   const opts = { auto: true, country: countryOf(j.locations), places: j.locations, resume, papers: j.papers };
@@ -398,7 +411,7 @@ async function watch() {
         else if (j.state === "needs" && j.signing === "made" && p.password && !p.login?.signup && !p.loading && p.sig !== j.madeSig) { j.madeSig = p.sig; j.signedOut = false; resume(j); } // your new account is made: sign in with it
         else if (j.state === "needs" && p.form && !p.loading && (p.url !== j.parkUrl || /^I couldn't find/.test(j.note))) resume(j); // you moved it on yourself
         else if (j.state === "needs" && Date.now() - j.rang > 6e5 && !j.again) { j.again = true; tell("needs", `${j.company} is still waiting`, j.note, j.id); }
-      } catch { /* the page is moving */ }
+      } catch { if (j.strayed && !j.tab) { j.note = gone(j); draw(); } /* otherwise the page is moving */ }
     }
   }
 }
@@ -505,8 +518,8 @@ function draw() {
     waiting.length ? `None of the ${waiting.length} jobs match. Change the search, the posted date or the resume filter.` : "Nothing here. New jobs arrive from Job Radar.");
   onList = now;
   put("done", by("applied", "resume", "skipped"), (j) => row({ ...j, note: `${{ applied: "Applied", resume: "", skipped: "Skipped" }[j.state]}${j.note ? ` ${j.note}` : ""}` }, ...(j.state === "skipped" ? [sent(j), back(j)] : j.state === "resume" ? [sent(j)] : [])));
-  const gone = [...by("closed", "error"), ...report.filter((r) => ["closed", "error"].includes(r.state) && !["applied", "closed", "error"].includes(jobs.get(r.id)?.state))];
-  put("closed", gone, (j) => row({ ...j, note: `${j.state === "closed" ? "Closed" : "Not working"}${j.note ? `: ${j.note}` : ""}` }, ...(jobs.has(j.id) && jobs.get(j.id) !== j ? [] : [sent(j), back(j)])), "None.");
+  const ended = [...by("closed", "error"), ...report.filter((r) => ["closed", "error"].includes(r.state) && !["applied", "closed", "error"].includes(jobs.get(r.id)?.state))];
+  put("closed", ended, (j) => row({ ...j, note: `${j.state === "closed" ? "Closed" : "Not working"}${j.note ? `: ${j.note}` : ""}` }, ...(jobs.has(j.id) && jobs.get(j.id) !== j ? [] : [sent(j), back(j)])), "None.");
   const n = waiting.filter((j) => j.pick).length, unseen = waiting.filter((j) => j.pick && !matches(j)).length;
   $("#count").textContent = `${n} selected of ${waiting.length}${unseen ? ` (${unseen} not shown)` : ""}. ${waiting.filter(hasResume).length} have a resume, ${waiting.filter((j) => !hasResume(j)).length} don't yet.`;
   $("#start").disabled = run.on || !n || !fresh; $("#start").textContent = n ? `Start ${n} ${n === 1 ? "job" : "jobs"}` : "Start";

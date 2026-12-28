@@ -170,3 +170,28 @@ test("a resume is matched to a page that names the job", () => {
   assert.ok(M.fitsPage(r, "Analyst Intern, Data & Technology Enablement", "") > 0);
   assert.equal(M.fitsPage(r, "Junior Cook", "Junior Cook at Maple Diner"), 0);
 });
+test("a job's skills come from its resume first, then yours, each once", () => {
+  assert.equal(M.skillsFor(["Tableau", "SQL", "REST APIs"], "Python, sql, REST API, C, C++; C#"), "Tableau, SQL, REST APIs, Python, C, C++, C#");
+  assert.equal(M.skillsFor([], "Python, SQL"), "Python, SQL"); assert.equal(M.skillsFor(null, ""), "");
+  const r = { company: "Northbank", title: "Business Analyst Co-op Intern" };
+  assert.ok(M.fitsPage(r, "Data Analyst Co-op Intern northbank.example") < 1.99 && M.fitsPage(r, "Business Analyst Co-op Intern northbank.example") >= 1.99); // another job there lends no skills
+});
+test("the posting's own number picks between two jobs there with the same title", () => {
+  const a = { company: "Northbank", title: "Software Developer Co-op Intern", ref: "R100031568" }, b = { ...a, ref: "R100031602" }, m = { company: "Northbank", title: "Junior Mainframe Developer Co-op Intern", ref: "R100031620" };
+  const at = (id) => `Software Developer Co-op Intern northbank.example /job/Toronto/Software-Developer_${id}/apply`;
+  assert.ok(M.fitsPage(b, at("R100031602-2")) >= 2.5 && M.fitsPage(a, at("R100031602-2")) <= 1.5 && M.fitsPage(m, at("R100031602-2")) <= 1.5);
+  assert.ok(M.fitsPage(a, "Software Developer Co-op Intern northbank.example") >= 1.99); // no number on the page: go by the title
+});
+test("skills: the site's longer name for the same skill, and its top result", () => {
+  const c = (o, v) => M.choose(o, { value: v }, "skills");
+  assert.equal(c(["Microsoft Excel", "Microsoft Applications (Excel)", "Excel-DNA", "ExcelToCI"], "EXCEL"), 0);
+  for (const [o, v] of [["Microsoft Power BI", "Power BI"], ["Microsoft SQL Server", "MS SQL Server"], ["Microsoft SQL Server", "SQL Server"], ["React.js (Javascript Library)", "React"], ["Express.js", "Express"], ["Amazon Elastic Compute Cloud (EC2)", "AWS EC2"], ["NumPy (Python Package)", "NumPy"]]) assert.equal(c([o], v), 0, `${o} is ${v}`);
+  for (const [o, v] of [["Excel-DNA", "Excel"], ["React Native", "React"], ["C++", "C"], ["Microsoft SQL Server", "SQL"], ["GitHub", "Git"]]) assert.equal(c([o], v), -1, `${o} is not ${v}`);
+  for (const [o, v] of [["K-Means Clustering", "K-Means"], ["Embedded C Programming", "Embedded C"], ["ETL Tools", "ETL"]]) assert.ok(M.topSkill(o, v), `${o} for ${v}`);
+  for (const [o, v] of [["Excel-DNA", "Excel"], ["ExcelToCI", "Excel"], ["JavaScript", "Java"], ["React Native", "React"], ["C Shell", "C"], ["GitHub", "Git"], ["SQL Server Reporting", "SQL"], ["Loading", "Python"]]) assert.ok(!M.topSkill(o, v), `${o} is not ${v}`);
+});
+test("only the resume for this job counts as this job's", () => {
+  const f = (...fits) => M.forThisJob(fits.map((fit) => ({ fit }))).map((r) => r.fit);
+  assert.deepEqual(f(1.5, 2.5, 2, 1), [2.5]); assert.deepEqual(f(3, 2.5, 2), [3]); assert.deepEqual(f(2, 1.99, 1.6), [2, 1.99]);
+  assert.deepEqual(f(1.6, 1, 0), []); assert.deepEqual(f(), []);
+});

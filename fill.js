@@ -26,7 +26,7 @@ globalThis.__jobFormFiller ??= (() => {
     const from = performance.now(), end = from + most * slack();
     for (;;) { const now = performance.now(), still = now - Math.max(stirred, from); if (still >= calm || now >= end) return; await sleep(Math.min(calm - still + 2, end - now)); }
   }
-  let fields = [], panel, profile, resumes, saved, listError = "", listed = false, asking = null, typed = "", auto = null, checked = null;
+  let fields = [], panel, profile, resumes, saved, listError = "", listed = false, asking = null, typed = "", auto = null, checked = null, built = [], inside = null;
 
   // ---------- reading the page ----------
   function* walk(root) {
@@ -330,8 +330,10 @@ globalThis.__jobFormFiller ??= (() => {
   const tickBox = (row) => (row.closest("[data-automation-id=promptLeafNode],[data-automation-id=menuItem],[role=option]") || row).querySelector("input[type=checkbox],[role=checkbox],[data-automation-id=checkboxPanel],[data-automation-id=checkbox]");
   // "added", "none" (the site says it has no such skill), "absent" (its list doesn't show it) or "stuck" (it's there, but the tick didn't hold).
   async function addSkill(el, s, patience) {
-    const had = pills(el), row = () => { const rows = promptRows(), i = oneOf(rows.map(rowName), s); return i < 0 ? null : rows[i]; };
-    const on = () => oneOf(pills(el), s) >= 0 || (row() && ticked(row()));
+    let top = ""; // the first result, when none is exactly this skill but that one names it
+    const had = pills(el), row = () => { const rows = promptRows(), names = rows.map(rowName), i = top ? names.indexOf(top) : oneOf(names, s); return i < 0 ? null : rows[i]; };
+    const on = () => (top ? pills(el).includes(top) : oneOf(pills(el), s) >= 0) || (row() && ticked(row()));
+    const takeTop = () => { const x = promptRows()[0], name = x && rowName(x); return name && M.topSkill(name, s) ? (closest.set(s, name), top = name) : ""; };
     press(el);
     await until(() => rowKey() || noneFound(), 200);
     const state = () => (noneFound() ? "none" : rowKey()), before = state(); // "No items" from the search before this one is old news too
@@ -344,13 +346,14 @@ globalThis.__jobFormFiller ??= (() => {
       if (on() || row()) break;
       // A search with one result is chosen by the page itself, so make sure it's the right one.
       extra = pills(el).find((x) => !had.includes(x));
+      if (extra && M.topSkill(extra, s)) { closest.set(s, extra); return "added"; }
       if (extra) { await unpick(el, extra); return "absent"; }
       const now = state();
       changed ||= now !== before;
       if (!now || !changed || now !== last) since = performance.now();
       last = now;
       const held = performance.now() - since;
-      if (now === "none" && before !== "none") { if (held >= 1500 * slack()) return "none"; } else if (held >= patience * slack()) return "absent"; // new results came, stayed put, and don't have it
+      if (now === "none" && before !== "none") { if (held >= 1500 * slack()) return "none"; } else if (held >= patience * slack()) { if (takeTop()) break; return "absent"; } // new results came, stayed put, and don't have it
       await nudge(60);
       await sleep(8);
     }
@@ -367,9 +370,10 @@ globalThis.__jobFormFiller ??= (() => {
     await quiet(150, 300); // a list that redraws itself can drop the tick again
     return on() ? "added" : "stuck";
   }
+  const closest = new Map(); // skill: the site's name for it, where that's not quite the same
   let absent = new Set(); // not searched for again on this page until you press Fill yourself
   async function fillSkills(f, all) {
-    const { el } = f, seen = new Set(), stop = Date.now() + 120000, result = {}, there = (s) => oneOf(pills(el), s) >= 0;
+    const { el } = f, seen = new Set(), stop = Date.now() + 120000, result = {}, there = (s) => oneOf(pills(el), s) >= 0 || pills(el).includes(closest.get(s));
     for (const patience of [1000, 2500]) { // whatever is missing after the first pass gets a second, slower one
       for (const s of all) {
         if (there(s) || seen.has(s) || absent.has(s) || result[s] === "none" || !el.isConnected || Date.now() > stop) continue;
@@ -382,7 +386,8 @@ globalThis.__jobFormFiller ??= (() => {
     await quiet(80, 300);
     const missed = all.filter((s) => !there(s) && !seen.has(s)), none = missed.filter((s) => absent.has(s) || ["absent", "none"].includes(result[s])), rest = missed.filter((s) => !none.includes(s));
     none.forEach((s) => absent.add(s));
-    f.note = [none.length && `Not found in this site's list: ${none.join(", ")}`, rest.length && `Please add yourself: ${rest.join(", ")}`].filter(Boolean).join(". ") || undefined;
+    const near = all.filter((s) => closest.has(s) && there(s)).map((s) => `${closest.get(s)} for ${s}`);
+    f.note = [near.length && `Took the closest match: ${near.join(", ")}`, none.length && `Not found in this site's list: ${none.join(", ")}`, rest.length && `Please add yourself: ${rest.join(", ")}`].filter(Boolean).join(". ") || undefined;
     return missed.length < all.length || (rest.length ? "The form didn't accept your skills" : "None of your skills are in this site's list");
   }
 
@@ -520,6 +525,8 @@ globalThis.__jobFormFiller ??= (() => {
     const store = await chrome.runtime.sendMessage({ type: "details" });
     if (!store) throw new Error("The extension was updated. Reload this page and try again.");
     profile = store.profile || {}; resumes = store.resumes || []; saved = store.saved || []; useLayout(store.layout);
+    if (auto && listed) sortResumes(); // the next page of the same run: these came fresh from storage, so match them to the job again
+    if (auto && inside && inside.x.doc !== auto.resume?.doc) inside = null;
     if (!opts?.auto) absent = new Set();
     const mine = new Set(fields.filter((f) => f.state === "filled").map((f) => f.el));
     await openSections();
@@ -531,6 +538,8 @@ globalThis.__jobFormFiller ??= (() => {
     if (!auto && usable.length + (fields.length - usable.length) * 2 < 3) return 0;
     let attached = "", gave = 0;
     short = "";
+    const looks = !auto && fields.some((f) => f.kind === "prompt" && M.classify(f.label)?.key === "skills"), theirs = auto ? auto.papers?.skills : looks ? await skillsHere() : null;
+    if (theirs?.length) profile = { ...profile, basics: { ...profile.basics, skills: M.skillsFor(theirs, profile.basics?.skills) } };
     await addEntries();
     fields = scan();
     if (auto?.resume && fields.some(isResumeField) && !holdsFile()) {
@@ -538,7 +547,7 @@ globalThis.__jobFormFiller ??= (() => {
       await breath();
       fields = scan();
     }
-    if (!auto) listed = false; // the panel asks Job Radar for the list itself, so the form never waits for it
+    if (!auto && !looks) listed = false; // the panel asks Job Radar for the list itself, so the form never waits for it
     // Some forms redraw themselves after an answer, which loses the ones around it, or add a new question. Go over them again.
     for (let i = 0; ; i++) {
       const r = await finish(fields.filter((f) => f.kind !== "file"), mine, attached, gave);
@@ -645,6 +654,11 @@ globalThis.__jobFormFiller ??= (() => {
   const ownNames = () => [auto?.resume?.name, auto?.papers?.name].filter(Boolean);
   // A drawn box can show the resume from your last application there, so only this job's own file counts.
   const holdsFile = () => scan().some((f) => isResumeField(f) && !f.slot && f.el.files?.length) || ownNames().some((n) => document.body.innerText.includes(n));
+  // A resume of yours for another job that the site kept from an earlier application, listed next to this one. It's named, never removed.
+  const leftover = () => {
+    const mine = [...ownNames(), auto?.papers?.letter?.name, ...(inside?.files || []).map((f) => f.name)], you = `${auto?.resume?.name.split("_")[0]}_`;
+    return !auto?.resume ? "" : [...document.querySelectorAll("[data-automation-id=file-upload-item]")].map((e) => e.textContent.match(/[\w().-]+\.(pdf|docx?)/i)?.[0]).find((n) => n?.startsWith(you) && !mine.includes(n)) || "";
+  };
   // "Resume, Cover Letter and Transcript" in one box: the resume goes in, and you're told about the rest.
   const extras = () => { if (ownNames()[1] && document.body.innerText.includes(ownNames()[1])) return ""; const f = fields.find(isResumeField); const m = f && [...new Set((f.label.toLowerCase().match(/cover letter|lettre de motivation|transcript/g) || []))]; const n = f ? Math.max(f.el.files?.length || 0, document.querySelectorAll("[data-automation-id=file-upload-item]").length) : 0; return m?.length && n < 2 ? m.join(" and ") : ""; };
   const pageName = () => { const step = document.querySelector("[data-automation-id=progressBarActiveStep]"); const t = step ? text(step).replace(/^current step \d+ of \d+/i, "").trim() : [...document.querySelectorAll("h2,h1")].filter(visible).map(text).find(Boolean); return (t || document.title).slice(0, 60); };
@@ -654,7 +668,7 @@ globalThis.__jobFormFiller ??= (() => {
     const waiting = fields.filter((f) => f.state === "needs" && f.el.isConnected && !(["secret", "promise"].includes(f.key) ? f.kind === "tick" && f.el.checked : current(f)));
     const files = fields.filter((f) => f.kind === "file" && f.required && f.el.isConnected && !holds(f) && !(isResumeField(f) && holdsFile()));
     return { fields: fields.length, filled: fields.filter((f) => f.state === "filled").length, needs: [...waiting, ...files].map(plain),
-      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), short, page: pageName(), covered: document.hidden,
+      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), leftover: leftover(), short, page: pageName(), covered: document.hidden,
       // For the record of each form: the questions and why they were left, never an answer.
       left: [...fields.filter((f) => ["needs", "optional"].includes(f.state) && f.label && f.el.isConnected && !current(f)), ...files].map((f) => ({ q: plain(f), why: f.why || (f.kind === "file" ? "A file only you can add" : ""), must: f.state === "needs" || f.kind === "file" })).concat(fields.filter((f) => f.note).map((f) => ({ q: plain(f), why: f.note }))).slice(0, 40) };
   }
@@ -673,11 +687,26 @@ globalThis.__jobFormFiller ??= (() => {
   async function listBuilt() {
     const r = await Promise.race([chrome.runtime.sendMessage({ type: "resumes" }).catch((e) => ({ error: e.message })), wait(8000).then(() => ({ error: "Job Radar took too long to answer." }))]);
     listError = r?.error || "";
-    const kept = resumes.filter((x) => !(r?.value || []).some((y) => x.job && (y.id === x.doc || y.name === x.name))), all = [...kept, ...(r?.value || []).map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, title: y.title, at: y.at, label: [y.company, y.title].filter(Boolean).join(", ") }))];
+    built = r?.value || [];
+    sortResumes();
+    listed = true;
+  }
+  // On a page you opened yourself: the skills on the resume built for exactly this job, if there is one. Another job at the same company doesn't count.
+  async function skillsHere() {
+    await listBuilt().catch(() => {});
+    const x = resumes.find((r) => r.doc && r.fit >= 1.99);
+    if (!x) return null;
+    const r = await Promise.race([ask({ type: "papers", id: x.doc }), wait(6000)]);
+    if (r?.value) Object.assign(x, { papers: r.value, looked: true });
+    return r?.value?.skills;
+  }
+  function sortResumes() {
+    const kept = resumes.filter((x) => !built.some((y) => (x.doc && y.id === x.doc) || (x.job && String(y.job) === String(x.job)))), all = [...kept, ...built.map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, title: y.title, at: y.at, ref: y.ref, job: y.job_id, label: [y.company, y.title].filter(Boolean).join(", ") }))];
     const page = `${document.title} ${location.hostname} ${location.pathname} ${[...document.querySelectorAll("h1,h2")].slice(0, 4).map((e) => e.textContent).join(" ")}`;
     const whole = (document.body.innerText || "").slice(0, 60000);
-    resumes = all.map((x, i) => [M.fitsPage(x, page, whole), i, Object.assign(x, { here: false })]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([fit, , x]) => Object.assign(x, { here: fit > 0 }));
-    listed = true;
+    const own = (x) => !!x.doc && x.doc === auto?.resume?.doc; // the one this run is using is for this job, whatever the page says
+    if (auto?.papers) for (const x of all.filter(own)) Object.assign(x, { papers: auto.papers, looked: true });
+    resumes = all.map((x, i) => [own(x) ? 3 : M.fitsPage(x, page, whole), i, Object.assign(x, { here: false })]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([fit, , x]) => Object.assign(x, { here: fit > 0, fit }));
   }
   // Brings the file over from Job Radar when it isn't in this browser yet. Returns what went wrong, or nothing.
   async function fetchFile(x) {
@@ -714,7 +743,7 @@ globalThis.__jobFormFiller ??= (() => {
   }
   const LETTER = /cover(ing)? letter|lettre de (motivation|pr[ée]sentation)/i, TRANSCRIPT = /transcript|relev[ée]s? de notes/i;
   const boxFor = (what) => scan().find((f) => f.kind === "file" && f.el.isConnected && (what === "resume" ? isResumeField(f) : !isResumeField(f) && (what === "letter" ? LETTER : TRANSCRIPT).test(f.label)));
-  const attach = (x) => put("resume", x);
+  const attach = async (x) => { const said = await put("resume", x); if (/^Attached/.test(said)) inside = { x, files: [{ name: x.name, parts: ["resume"] }] }; return said; };
   // Puts a file in the box for a resume, letter or transcript. A box that already holds something is never emptied: that would delete your file on the site.
   async function put(what, file) {
     const f = boxFor(what), name = what === "letter" ? "cover letter" : what;
@@ -736,10 +765,22 @@ globalThis.__jobFormFiller ??= (() => {
     return now && slotFile(now) === file.name ? ok : no;
   }
 
+  const onPage = (name) => document.body.innerText.includes(name) || scan().some((f) => f.kind === "file" && [...(f.el.files || [])].some((y) => y.name === name));
+  // Several files in one box, as if you had picked them together. Returns the names the page didn't take.
+  async function putSeveral(files) {
+    const give = (list) => { const f = boxFor("resume"); if (!f) return; const dt = new DataTransfer(); for (const x of list) dt.items.add(new File([bytesOf(x)], x.name, { type: x.type || "application/pdf" })); f.el.files = dt.files; fire(f.el, "input", "change"); };
+    const left = () => files.filter((x) => !onPage(x.name));
+    give(files);
+    await until(() => !left().length, 15000);
+    for (const x of left()) { give([x]); await until(() => onPage(x.name), 10000); } // some boxes take only one at a time
+    return left().map((x) => x.name);
+  }
+
   // ---------- the cover letter and transcript a posting asks for ----------
   let short = ""; // what an apply run couldn't add, for you to do
   const needsPapers = (p) => !!(p?.asks && (p.asks.letter || p.asks.transcript));
   const paperNames = (p) => [p.asks.letter && "cover letter", p.asks.transcript && "transcript"].filter(Boolean).join(" and ");
+  const paperName = (k) => (k === "letter" ? "cover letter" : k);
   const ask = (m) => chrome.runtime.sendMessage(m).catch((e) => ({ error: e.message, cut: true }));
   // Uses the letter Job Radar already has, or has it write one. If the browser stops waiting, the letter is still being written, so look again.
   async function getLetter(x) {
@@ -771,13 +812,45 @@ globalThis.__jobFormFiller ??= (() => {
     const wrong = await ready(x);
     if (wrong) { stop(wrong); return auto ? `${wrong} ${await attach(x)}` : wrong; } // an apply run still adds the resume, and stops for you
     try {
-      const { own, joined } = split(x.papers), said = [], files = [["resume", joined.length > 1 ? await getPaper(x, joined, x.papers.name) : (await fetchFile(x)) ? null : x]];
-      for (const k of own) files.push([k, await getPaper(x, [k], k === "letter" ? x.papers.letter.name : "Transcript.pdf")]);
-      if (!files[0][1]) return stop("I couldn't get that resume.");
-      for (const [k, file] of files) { const r = await put(k, file); said.push(r); if (!/^Attached/.test(r)) stop(r); }
+      const { own, joined } = split(x.papers), apart = joined.length > 1 && !x.papers.asks.one && boxFor("resume").el.multiple; // a box that takes several files gets each paper on its own
+      const nameOf = (parts) => (parts.length > 1 ? x.papers.name : parts[0] === "resume" ? x.name : parts[0] === "letter" ? x.papers.letter.name : "Transcript.pdf");
+      const here = inside && inside.x.doc === x.doc ? inside.files.filter((f) => onPage(f.name)) : [], has = (k) => here.some((f) => f.parts.includes(k)); // never the same paper twice
+      const plan = [...(apart ? ["resume", ...joined.filter((k) => k !== "resume")].map((k) => [k]) : [joined]).map((parts) => ["resume", parts]), ...own.map((k) => [k, [k]])].filter(([, parts]) => !parts.every(has));
+      if (!plan.length) return `Everything is already attached: ${here.map((f) => `${f.name} (${f.parts.map(paperName).join(", ")})`).join("; ")}. To send it again, remove it on the page first.`;
+      const said = [], went = [], files = [];
+      for (const [box, parts] of plan) {
+        const file = parts.length === 1 && parts[0] === "resume" ? ((await fetchFile(x)) ? null : x) : await getPaper(x, parts, nameOf(parts));
+        if (!file) return stop("I couldn't get that resume.");
+        files.push({ box, parts, file });
+      }
+      const several = apart ? files.filter((f) => f.box === "resume") : [];
+      if (several.length) {
+        const missing = await putSeveral(several.map((f) => f.file)), ok = several.filter((f) => !missing.includes(f.file.name));
+        went.push(...ok);
+        if (ok.length) said.push(`Attached ${ok.map((f) => f.file.name).join(", ")}. Check that the page shows ${ok.length > 1 ? "each one" : "it"}.`);
+        if (missing.length) { said.push(`The page didn't take ${missing.join(", ")}. Please add ${missing.length > 1 ? "those" : "that"} yourself.`); stop(said.at(-1)); }
+      }
+      for (const f of files.filter((y) => !several.includes(y))) { const r = await put(f.box, f.file); said.push(r); if (/^Attached/.test(r)) went.push(f); else stop(r); }
+      if (went.length) inside = { x, files: [...here, ...went.map((f) => ({ name: f.file.name, parts: f.parts }))] };
+      const one = went.find((f) => f.parts.length > 1);
+      if (one) said.push(`That one PDF holds your ${one.parts.map(paperName).join(", ")}.`);
       if (x.papers.asks.letter) said.push("Read the cover letter before you submit.");
       return afterUpload(said.join(" "));
     } catch (e) { return stop(e.message); }
+  }
+  // One paper the posting didn't ask for, because you pressed its button. It goes beside the resume and never replaces it.
+  async function extra(x, kind) {
+    if (kind === "transcript" && x.papers.transcript !== "ready") return x.papers.transcript === "off" ? "Your transcript is switched off for me. Turn it on in Job Radar, under Settings, Extension, then try again." : "Add your transcript as a PDF on Job Radar's Documents page, then try again.";
+    const wrong = kind === "letter" ? await getLetter(x) : "";
+    if (wrong) return wrong;
+    const file = await getPaper(x, [kind], kind === "letter" ? x.papers.letter.name : "Transcript.pdf"), own = boxFor(kind), to = own || boxFor("resume");
+    if (!to || (!own && (to.slot || !to.el.multiple))) return `${await download(file)} This page has no box for a ${paperName(kind)}, and its resume box takes one file.`;
+    if (onPage(file.name)) return `${file.name} is already on the page.`;
+    if (own) { const said = await put(kind, file); if (!/^Attached/.test(said)) return said; }
+    else if ((await putSeveral([file])).length) return `The page didn't take ${file.name}. Please add it yourself.`;
+    const here = inside?.x.doc === x.doc ? inside.files.filter((f) => onPage(f.name)) : [];
+    inside = { x, files: [...here, { name: file.name, parts: [kind] }] };
+    return `Attached ${file.name}. Check that the page shows it.${kind === "letter" ? " Read the letter before you submit." : ""}`;
   }
   async function downloadAll(x) {
     const wrong = await ready(x);
@@ -785,6 +858,22 @@ globalThis.__jobFormFiller ??= (() => {
     return download(await getPaper(x, ["letter", "resume", "transcript"].filter((k) => k === "resume" || x.papers.asks[k]), x.papers.name));
   }
   const downloadLetter = async (x) => (await getLetter(x)) || download(await getPaper(x, ["letter"], x.papers.letter.name));
+
+  // What went into the form, file by file. Several papers can be one PDF, and the site shows only its name.
+  let holder = null;
+  const attachedBox = () => { holder = h("div", {}); showAttached(); return holder; };
+  const showAttached = () => holder?.replaceChildren(...attachedList());
+  function attachedList() {
+    const x = inside?.x || (auto?.papers?.letter && auto.papers.asks.letter ? { ...auto.resume, papers: auto.papers } : null);
+    if (!x) return [];
+    const note = h("p", {}), read = h("button", { className: "b", textContent: "Read the letter", onclick: async () => { read.disabled = true; note.textContent = "Getting the letter…"; note.textContent = await downloadLetter(x).catch((e) => e.message); read.disabled = false; } });
+    note.setAttribute("role", "status");
+    const builtFor = x.label ? `, made for ${x.label}` : "";
+    const letter = (x.papers?.asks.letter || inside?.files.some((f) => f.parts.includes("letter"))) && x.papers?.letter;
+    return [h("h3", { textContent: inside ? "Attached for this job" : "Cover letter" }),
+      ...(inside ? [h("ul", {}, ...inside.files.map((f) => h("li", {}, h("div", { className: "it" }, f.name, h("small", { textContent: f.parts.length > 1 ? `One PDF with your ${f.parts.map(paperName).join(", then ")}${builtFor}` : `Your ${paperName(f.parts[0])}${f.parts[0] === "transcript" ? "" : builtFor}` })))))] : [h("p", { textContent: holdsFile() ? "Written for this job. Check that it's in the file on the page." : "Written for this job. It goes in when the form asks for your resume." })]),
+      ...(letter ? [h("p", { textContent: "AI wrote the cover letter. Read it before you submit." }), h("div", { className: "row tight" }, read), note] : [])];
+  }
 
   // ---------- the review page ----------
   const REVIEW = /^review( and submit| & submit|( (my|your|the))? (application|information|details|answers))?\W*$/i;
@@ -924,29 +1013,40 @@ globalThis.__jobFormFiller ??= (() => {
   const settings = () => h("button", { className: "b", textContent: "My details", onclick: () => chrome.runtime.sendMessage("open-profile") });
 
   // Find any resume you have, by company, job title or file name. Before you type, it shows the ones for this page's company.
-  let live = null; // the list on screen now: a redraw replaces it while a file is still on its way
+  let othersOpen = false, live = null; // the list on screen now: a redraw replaces it while a file is still on its way
   function finder() {
     const box = scan().some(isResumeField), out = h("ul"), note = h("small"), said = h("p");
     const find = h("input", { type: "search", value: typed, placeholder: "Company, job title or file name", ariaLabel: "Search your resumes", autocomplete: "off" });
     said.setAttribute("role", "status"); note.setAttribute("role", "status");
-    const doing = (work, x, text) => async (e) => { const b = e.currentTarget; b.disabled = true; said.textContent = text; const end = await work(x).catch((err) => err.message); live.show(); live.said.textContent = end; b.disabled = false; };
-    const item = (x) => h("li", {}, h("div", { className: "it" }, x.label || x.name, h("small", { textContent: [x.here ? "Built for this company" : "", x.at ? `made ${new Date(x.at).toLocaleDateString([], { month: "short", day: "numeric" })}` : "", x.label ? x.name : "Your own file"].filter(Boolean).join(" · ") }),
-      ...(needsPapers(x.papers) ? papersRow(x) : []),
-      h("div", { className: "row tight" }, ...(box ? [h("button", { className: "b", textContent: needsPapers(x.papers) ? "Attach resume only" : "Attach", ariaLabel: `Attach ${x.label || x.name}`, onclick: doing(attachPicked, x, "Attaching…") })] : []), h("button", { className: "b", textContent: needsPapers(x.papers) ? "Download resume" : "Download", ariaLabel: `Download ${x.label || x.name}`, onclick: doing(download, x, "Getting the file…") }))));
+    const doing = (work, x, text) => async (e) => { const b = e.currentTarget; b.disabled = true; said.textContent = text; const end = await work(x).catch((err) => err.message); live.show(); showAttached(); live.said.textContent = end; b.disabled = false; };
+    // Another job's letter is never offered here. Without a resume for this job you may pick any, so its letter comes along.
+    const ours = () => M.forThisJob(resumes), withPapers = (x) => needsPapers(x.papers) && (!ours().length || ours().includes(x));
+    const item = (x) => h("li", {}, h("div", { className: "it" }, x.label || x.name, h("small", { textContent: [ours().includes(x) ? "Built for this job" : ours().length && x.here ? "For another job at this company" : x.here ? "Built for this company" : "", x.ref || "", x.at ? `made ${new Date(x.at).toLocaleDateString([], { month: "short", day: "numeric" })}` : "", x.label ? x.name : "Your own file"].filter(Boolean).join(" · ") }),
+      ...(withPapers(x) ? papersRow(x) : []),
+      h("div", { className: "row tight" }, ...(box ? [h("button", { className: "b", textContent: withPapers(x) ? "Attach resume only" : "Attach", ariaLabel: `Attach ${x.label || x.name}`, onclick: doing(attachPicked, x, "Attaching…") })] : []), h("button", { className: "b", textContent: withPapers(x) ? "Download resume" : "Download", ariaLabel: `Download ${x.label || x.name}`, onclick: doing(download, x, "Getting the file…") })), ...more(x)));
+    // This job's posting leaves one or both out. You can still send them: a new letter costs a little, so it says so first.
+    const more = (x) => {
+      const p = x.papers, left = p && ours().includes(x) && !p.asks.one ? ["letter", "transcript"].filter((k) => !p.asks[k]) : [];
+      if (!left.length) return [];
+      return [h("p", { textContent: `The posting I have doesn't ask for a ${left.map(paperName).join(" or ")}. You can still add ${left.length > 1 ? "them" : "it"}.` }),
+        h("div", { className: "row tight" }, ...left.map((k) => h("button", { className: "b", textContent: k === "transcript" ? "Add transcript" : p.letter ? "Add cover letter" : "Write and add cover letter (about 5¢ of AI)", onclick: doing((y) => extra(y, k), x, k === "letter" && !p.letter ? "Writing the cover letter. This takes up to a minute…" : "Getting the file…") })))];
+    };
     // The posting asks for more than a resume.
     const papersRow = (x) => {
       const p = x.papers, all = p.asks.one ? "all in one PDF" : "all of them", busy = p.asks.letter && !p.letter ? "Writing the cover letter. This takes up to a minute…" : "Getting the files…";
-      return [h("p", { textContent: `This job asks for your ${paperNames(p)}${p.asks.one ? ", with the resume in one PDF" : ""}.${p.asks.transcript && p.transcript === "off" ? " Your transcript is switched off for me: turn it on in Job Radar, under Settings, Extension." : p.asks.transcript && p.transcript === "none" ? " Add your transcript as a PDF on Job Radar's Documents page first." : ""}` }),
-        h("div", { className: "row tight" }, ...(box ? [h("button", { className: "b go", textContent: `Attach ${all}`, onclick: doing(attachAll, x, busy) })] : []), h("button", { className: "b", textContent: `Download ${all}`, onclick: doing(downloadAll, x, busy) }),
+      return [h("p", { textContent: `${ours().includes(x) ? "This job asks" : "The job it was made for asks"} for your ${paperNames(p)}${p.asks.one ? ", with the resume in one PDF" : ""}.${p.asks.transcript && p.transcript === "off" ? " Your transcript is switched off for me: turn it on in Job Radar, under Settings, Extension." : p.asks.transcript && p.transcript === "none" ? " Add your transcript as a PDF on Job Radar's Documents page first." : ""}` }),
+        h("div", { className: "row tight" }, ...(box ? [h("button", { className: ours().includes(x) ? "b go" : "b", textContent: `Attach ${all}`, onclick: doing(attachAll, x, busy) })] : []), h("button", { className: "b", textContent: `Download ${all}`, onclick: doing(downloadAll, x, busy) }),
           ...(p.asks.letter ? [h("button", { className: "b", textContent: "Read the letter", onclick: doing(downloadLetter, x, busy) })] : []))];
     };
-    const learn = () => { for (const x of resumes.filter((y) => y.here && y.doc).slice(0, 2)) if (!x.looked) { x.looked = true; ask({ type: "papers", id: x.doc }).then((r) => { if (r?.value) { x.papers = r.value; live.show(); } }); } };
+    const learn = () => { for (const x of (ours().length ? ours() : resumes.filter((y) => y.here)).filter((y) => y.doc).slice(0, 2)) if (!x.looked) { x.looked = true; ask({ type: "papers", id: x.doc }).then((r) => { if (r?.value) { x.papers = r.value; live.show(); } }); } };
     const show = () => {
       typed = find.value;
       const q = typed.trim(), here = resumes.filter((x) => x.here), hits = q ? M.searchResumes(resumes, q) : here.length ? here : resumes, most = q ? 8 : 3;
-      out.replaceChildren(...hits.slice(0, most).map(item));
+      const mine = q ? [] : ours(), rest = mine.length ? here.filter((x) => !mine.includes(x)) : [];
+      out.replaceChildren(...(mine.length ? mine : hits).slice(0, most).map(item));
+      if (rest.length) out.append(h("li", {}, h("details", { open: othersOpen, ontoggle: (e) => { othersOpen = e.currentTarget.open; } }, h("summary", { textContent: `Resumes for other jobs here (${rest.length})` }), h("ul", {}, ...rest.slice(0, 8).map(item)))));
       note.textContent = asking ? "Getting your resumes from Job Radar…" : (q ? (hits.length ? `${hits.length} found${hits.length > most ? `, showing ${most}. Type more to narrow it down.` : ""}` : `No resume matches "${q}".`)
-        : !resumes.length ? "No resumes yet. Add one in My details, or connect Job Radar." : here.length ? `${here.length === 1 ? "1 resume is" : `${here.length} resumes are`} already built for this company.` : "No resume is built for this company yet. These are your newest, or search all of them.")
+        : !resumes.length ? "No resumes yet. Add one in My details, or connect Job Radar." : mine.length ? "" : here.length ? `${here.length === 1 ? "1 resume is" : `${here.length} resumes are`} already built for this company.` : "No resume is built for this company yet. These are your newest, or search all of them.")
         + (listError ? ` The list from Job Radar is missing: ${listError}` : "");
     };
     find.oninput = show;
@@ -968,7 +1068,7 @@ globalThis.__jobFormFiller ??= (() => {
     else kids.push(...finder()); // on a page you opened yourself, picking the resume comes first
     if (needs.length) kids.push(h("h3", { textContent: "Needs you" }), list(needs));
     const noted = fields.filter((f) => f.note && f.state === "filled").map((f) => ({ ...f, why: f.note }));
-    if (auto?.papers?.letter && auto.papers.asks.letter) kids.push(h("p", { textContent: "The cover letter was written for this job. Read it before you submit." }));
+    kids.push(attachedBox());
     if (extras()) kids.push(h("p", { textContent: `This box also asks for your ${extras()}. Please add that yourself.` }));
     if (noted.length) kids.push(h("h3", { textContent: "Filled, but please check" }), list(noted));
     if (opt.length) kids.push(h("h3", { textContent: "Optional, left blank" }), list(opt));
@@ -987,6 +1087,7 @@ globalThis.__jobFormFiller ??= (() => {
     kids.push(h("p", { textContent: ok.length ? "I compared this page with your details. Read it through too, then press the site's own Submit button." : "I couldn't match anything here with your details. Read it through, then press the site's own Submit button." }));
     if (n) kids.push(h("h3", { textContent: "Check these" }), list([...wrong, ...left.map((f) => ({ q: plain(f), why: "Yours to fill in on this page" }))]));
     if (missing.length) kids.push(h("h3", { textContent: "Not found on this page" }), h("small", { textContent: "Some sites don't show everything here." }), list(missing));
+    kids.push(attachedBox());
     if (ok.length) kids.push(h("h3", { textContent: "Matches your details" }), list(ok));
     kids.push(h("div", { className: "row" }, h("button", { className: "b", textContent: "Check again", onclick: () => run("again") }), settings()));
     mount(...kids);

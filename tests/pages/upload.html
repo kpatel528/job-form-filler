@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Data Analyst Intern - Birch Labs</title>
+<!-- A made-up drop box like Workday's: it empties itself after each pick and lists the files below. ?one=1 takes one file. ?slow=1 keeps only the first of several. -->
+<h1>Data Analyst Intern</h1><label>First name <input name="first"></label><label>Last name <input name="last"></label><label>Email <input name="email" type="email"></label>
+<div role="group" aria-labelledby="t"><h3 id="t">Resume/CV</h3><p>Upload a file (5MB max)*</p><input type="file" id="f" data-automation-id="file-upload-input-ref"><div id="list"></div></div>
+<script>
+const Q = new URLSearchParams(location.search), f = document.querySelector("#f"); f.multiple = !Q.get("one"); window.got = [];
+f.onchange = async () => { const files = [...f.files].slice(0, Q.get("slow") || Q.get("one") ? 1 : 9); f.value = ""; await new Promise((r) => setTimeout(r, 400)); for (const x of files) { got.push(x.name); const d = document.createElement("div"); d.dataset.automationId = "file-upload-item"; d.textContent = `${x.name} Successfully Uploaded!`; document.querySelector("#list").append(d); } };
+</script></html>
