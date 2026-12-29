@@ -514,6 +514,26 @@ globalThis.__jobFormFiller ??= (() => {
     return M.norm(current(f)) === M.norm(f.opts[i]) || "The form didn't accept the click";
   }
 
+  // ---------- terms, privacy notices and "my information is true" ----------
+  // Only with your switch on My details, only wording lib/match.js recognises, and always listed on the panel for you to read.
+  const offered = new WeakSet();
+  const mayAgree = (f) => {
+    if (!profile.agree || offered.has(f.el)) return false; // you unticked it: it stays that way
+    if (f.kind === "tick") return M.agreeable(f.label, above(f.el));
+    if (f.kind === "checkbox") return f.opts.every((o) => M.agreeable(o));
+    return f.key === "promise" && ["radio", "buttons", "select", "combo"].includes(f.kind) && M.agreeable(f.label);
+  };
+  async function agreeTo(f) {
+    const no = "The form didn't accept the click";
+    offered.add(f.el);
+    try {
+      if (!["tick", "checkbox"].includes(f.kind)) return await fillOne(f, { yesno: true, agree: true }, "agree");
+      for (const x of f.els) if (!x.checked) { x.click(); await until(() => x.checked, 80); }
+      return f.els.every((x) => x.checked) || no;
+    } catch (e) { console.warn("Job Form Filler:", f.label, e); return no; }
+  }
+  const agreed = () => fields.filter((f) => f.state === "filled" && f.el.isConnected && (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")));
+
   // ---------- the run ----------
   async function run(opts) {
     watchPage();
@@ -626,6 +646,7 @@ globalThis.__jobFormFiller ??= (() => {
       const more = f.key === "skills" && f.kind === "prompt" && f.was; // some skills are in: add the ones that aren't
       if (f.was && !more) { f.state = mine.has(el) ? "filled" : "had"; continue; }
       if (f.key === "secret") { f.state = "needs"; f.why = "Private, so always left for you"; continue; }
+      if (mayAgree(f)) { f.key = "promise"; const r = await agreeTo(f); f.state = r === true ? "filled" : "needs"; f.why = r === true ? "" : r; continue; }
       if (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")) { f.state = f.required || f.key === "promise" ? "needs" : "optional"; f.why = "Yours to read and agree to"; continue; }
       if (hit?.key === "currentJob" && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
       if (elsewhere) { f.state = f.required ? "needs" : "optional"; f.why = elsewhere; continue; }
@@ -669,7 +690,7 @@ globalThis.__jobFormFiller ??= (() => {
     const waiting = fields.filter((f) => f.state === "needs" && f.el.isConnected && !(["secret", "promise"].includes(f.key) ? f.kind === "tick" && f.el.checked : current(f)));
     const files = fields.filter((f) => f.kind === "file" && f.required && f.el.isConnected && !holds(f) && !(isResumeField(f) && holdsFile()));
     return { fields: fields.length, filled: fields.filter((f) => f.state === "filled").length, needs: [...waiting, ...files].map(plain),
-      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), leftover: leftover(), short, page: pageName(), covered: document.hidden,
+      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), leftover: leftover(), short, agreed: agreed().map(plain), page: pageName(), covered: document.hidden,
       // For the record of each form: the questions and why they were left, never an answer.
       left: [...fields.filter((f) => ["needs", "optional"].includes(f.state) && f.label && f.el.isConnected && !current(f)), ...files].map((f) => ({ q: plain(f), why: f.why || (f.kind === "file" ? "A file only you can add" : ""), must: f.state === "needs" || f.kind === "file" })).concat(fields.filter((f) => f.note).map((f) => ({ q: plain(f), why: f.note }))).slice(0, 40) };
   }
@@ -1095,6 +1116,7 @@ globalThis.__jobFormFiller ??= (() => {
     if (auto) kids.push(h("p", { textContent: auto.last ? "This is the last page. Read it through, then press the site's own Submit button." : "Fill in what's listed, then continue. I'll go to the next page." }), ...(auto.last ? [] : [go]));
     else kids.push(...finder()); // on a page you opened yourself, picking the resume comes first
     if (needs.length) kids.push(h("h3", { textContent: "Needs you" }), list(needs));
+    if (agreed().length) kids.push(h("h3", { textContent: "Agreed to for you. Read before you submit" }), list(agreed().map((f) => ({ ...f, why: "Untick it if you don't agree" }))));
     const noted = fields.filter((f) => f.note && f.state === "filled").map((f) => ({ ...f, why: f.note }));
     kids.push(attachedBox());
     if (extras()) kids.push(h("p", { textContent: `This box also asks for your ${extras()}. Please add that yourself.` }));

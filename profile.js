@@ -49,6 +49,7 @@ function control([key, label, type], obj) {
 
 function draw() {
   const p = data.profile;
+  $("#agree").checked = !!p.agree; $("#cookies").checked = p.cookies !== false;
   p.basics ??= {}; p.education ??= []; p.experience ??= []; p.answers ??= {}; p.answers.work ??= {};
   $("#basics").replaceChildren(...FIELDS.basics.map((f) => control(f, p.basics)));
   const asked = ["common", "school", "arrange", "legal", "personal", "status"].flatMap((k) => FIELDS[k].map(([x]) => x)).filter((x) => x !== "hear"), left = asked.filter((x) => !p.answers[x]).length;
@@ -120,6 +121,8 @@ $("#wipe").onclick = async () => { if (!confirm("Delete your details, resumes an
 chrome.storage.onChanged.addListener((c) => { if (c.saved?.newValue && JSON.stringify(c.saved.newValue) !== JSON.stringify(data.saved)) { data.saved = c.saved.newValue; draw(); }
   if (c.resumes?.newValue && c.resumes.newValue.map((r) => `${r.job}|${r.name}|${r.data.length}`).join() !== data.resumes.map((r) => `${r.job}|${r.name}|${r.data.length}`).join()) { data.resumes = c.resumes.newValue; draw(); } });
 $("#only").onchange = draw;
+$("#agree").onchange = (e) => { data.profile.agree = e.target.checked; save(); };
+$("#cookies").onchange = (e) => { data.profile.cookies = e.target.checked; save(); };
 $("#qa-add").onclick = () => {
   const q = $("#q-new").value.trim(), a = $("#a-new").value.trim();
   if (!q || !a) return toast("Fill in both boxes");

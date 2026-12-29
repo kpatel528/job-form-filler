@@ -48,7 +48,14 @@ On an application's last page, the run (or the icon) reads the page back and com
 
 ## Signing in
 
-Save one email and password on **My details**, under **Job site sign-in**. On Workday, iCIMS, Taleo, SuccessFactors and BrassRing, an apply run signs in with it, at most twice per site. If that fails it fills in the sign-up form and rings: read the terms, tick the box and press Create Account yourself, and it goes on from there. On a sign-in page you opened yourself, the icon fills the boxes and you press the button. It has been tested on a copy of Workday's pages.
+Save one email and password on **My details**, under **Job site sign-in**. On Workday, iCIMS, Taleo, SuccessFactors and BrassRing, an apply run signs in with it, at most twice per site. If that fails it fills in the sign-up form and rings: read the terms and press Create Account yourself, and it goes on from there. On a sign-in page you opened yourself, the icon fills the boxes and you press the button. It has been tested on a copy of Workday's pages.
+
+## Terms, privacy and cookie boxes
+
+**My details**, under **Terms and cookies**, has two switches:
+
+- **Tick terms, privacy and "my information is true" boxes for me.** Off until you turn it on, because ticking one is your agreement. It only ticks wording it recognises, and the panel lists each one for you to read before you submit. Signatures, background checks, arbitration, marketing, statements about your work rights and anything unclear stay yours.
+- **Turn down optional cookies.** On by default. A notice that can only be accepted is left to you.
 
 ## When something isn't filled
 
@@ -57,9 +64,9 @@ The apply queue page lists **What happened on each form**: how much was filled o
 ## What it won't do
 
 - Submit. It presses Next only in an apply run.
-- Press Create Account, accept terms or get past a "prove you're human" check. It stops, rings and goes on once you're through.
+- Press Create Account or get past a "prove you're human" check. It stops, rings and goes on once you're through.
 - Type your saved password into any site outside the list above.
-- Tick "I agree" boxes, sign, or fill passwords, SIN, passport number or date of birth.
+- Tick "I agree" boxes unless you switch that on, or sign, or fill passwords, SIN, passport number or date of birth.
 - Guess. If a question isn't clear, or two options could fit, it leaves it for you.
 - Remember answers about work rights, past employment or "why this company".
 - Run on LinkedIn, Indeed, Jobright or csjobs.ca, whose rules forbid automation.

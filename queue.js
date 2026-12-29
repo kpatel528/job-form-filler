@@ -351,6 +351,7 @@ async function start(j) {
       j.state = "board"; j.note = j.resume ? `Resume ready: ${j.resume.name}` : "";
       return draw();
     }
+    j.agreed = [];
     say(j, "Opening the job");
     await open(j, r.url);
     await go(j);
@@ -360,13 +361,14 @@ async function start(j) {
 
 // Goes on from whatever page the job's tab is showing.
 async function go(j, from = "") {
-  let last = from, was = "", idle = 0;
+  let last = from, was = "", idle = 0, cookies = 0;
   for (let step = 0; step < 30; step++) {
     if (run.stop && !j.mine) throw stopped(run.why);
     const p = await settled(j, last, was);
     was = "";
     if (!p || p.empty) throw broken(p?.why || "The page never finished loading");
     if (p.board) { j.state = "board"; j.note = `The link led to ${siteOf(p.url)}`; return draw(); }
+    if (!p.wall && cookies < 3 && (await refusesCookies()) && (await press(j, 0, "noCookies").catch(() => false))) { cookies++; last = ""; continue; }
     // Many sites send a closed job's link to their general careers page without saying so. Only the first page the link opens can tell:
     // once you've signed in or moved on, the application may well be at an address without the job's number.
     const landed = j.landing; j.landing = false;
@@ -443,6 +445,7 @@ async function fill(j, p, resume) {
   const more = async () => (await script({ target: { tabId: j.tab, frameIds: [p.frame] }, func: () => globalThis.__jobFormFiller.again() }))[0]?.result;
   if (r.needs.length && (await sleep(300), await more())) { const again = await go(); if (again && !again.failed) r = { ...again, filled: Math.max(again.filled, r.filled) }; } // some questions only appear after others are answered
   const page = { name: r.page, filled: r.filled, total: r.fields, left: r.left, covered: r.covered };
+  j.agreed = [...new Set([...(j.agreed || []), ...(r.agreed || [])])];
   j.site2 = siteOf(p.frameUrl || p.url);
   j.pages = [...(j.pages || []).filter((x) => x.name !== page.name), page].slice(-12);
   return r;
@@ -451,11 +454,12 @@ async function fill(j, p, resume) {
 // One password for many sites means a wrong guess could lock you out, so each site gets two tries at most per visit to this page.
 const tries = new Map();
 const YOURS = "Sign in or create an account on this site. I'll go on once you're in.";
+const refusesCookies = async () => (await chrome.storage.local.get("profile")).profile?.cookies !== false;
 async function signIn(j, p) {
   const { login } = await chrome.storage.local.get("login"), at = siteOf(p.login.url), target = { tabId: j.tab, frameIds: [p.login.frame] };
   if (!canSignIn(p.login.url)) throw stopped(YOURS);
   if (!login?.email || !login?.password) throw stopped(`${YOURS} To have me sign in, add your job-site email and password on My details.`);
-  await script({ target, files: ["lib/signin.js"] });
+  await script({ target, files: ["lib/match.js", "lib/signin.js"] });
   const call = async (what, arg) => (await script({ target, func: (w, a) => globalThis.__jrSignIn[w](a), args: [what, arg ?? null] }))[0]?.result;
   const until = async (test, ms = 12000) => { for (const end = performance.now() + ms; performance.now() < end;) { await sleep(250); let q; try { q = await look(j); } catch { continue; } if (!q.empty && !q.loading && test(q)) return q; } return null; };
   const used = tries.get(at) || 0;
@@ -479,7 +483,8 @@ async function signIn(j, p) {
   if ((await call("mode").catch(() => "")) === "in") { if (await call("go", "up")) await until((q) => q.login?.signup); }
   if ((await call("mode").catch(() => "")) === "up" && (await call("fill", login))) {
     j.signing = "made";
-    throw stopped("I couldn't sign in, so I filled in the sign-up form. If you're new here, read the terms, tick the box and press Create Account. If you already have an account, sign in with its own password.");
+    const ticked = (await chrome.storage.local.get("profile")).profile?.agree && (await call("agree").catch(() => false));
+    throw stopped("I couldn't sign in, so I filled in the sign-up form. If you're new here, " + (ticked ? "read the terms I ticked, then" : "read the terms, tick the box and") + " press Create Account. If you already have an account, sign in with its own password.");
   }
   throw stopped(`I couldn't sign in with your saved password. ${YOURS}`);
 }
@@ -494,7 +499,7 @@ async function ready(j, p) {
   } catch { /* the page can't be checked, so it's yours to read */ }
   j.passed = true; j.readyUrl = p.url; j.since = Date.now(); j.quiet = false;
   const look2 = n ? `${n} to check on the review page` : "";
-  await record(j, "ready", [look2, j.resume ? `Resume: ${j.resume.name}` : ""].filter(Boolean).join(" · "));
+  await record(j, "ready", [look2, j.agreed?.length ? `${j.agreed.length} terms or privacy box${j.agreed.length > 1 ? "es" : ""} ticked for you: read ${j.agreed.length > 1 ? "them" : "it"}` : "", j.resume ? `Resume: ${j.resume.name}` : ""].filter(Boolean).join(" · "));
 }
 const CONFIRMED = "The site confirmed your application";
 async function applied(j) { await record(j, "applied", CONFIRMED); if (!line().length) ring("ready").catch(() => {}); }

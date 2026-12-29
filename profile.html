@@ -14,7 +14,7 @@
 <p id="r-status" role="status"></p></section>
 
 <section id="s-login"><h2>Job site sign-in</h2>
-<p>For application systems that need an account: Workday, iCIMS, Taleo, SuccessFactors and BrassRing. An apply run signs in with this. If that fails, it fills in the sign-up form, then rings: you tick the terms and press Create Account. It's never typed into any other site.</p>
+<p>For application systems that need an account: Workday, iCIMS, Taleo, SuccessFactors and BrassRing. An apply run signs in with this. If that fails, it fills in the sign-up form, then rings: you read the terms and press Create Account. It's never typed into any other site.</p>
 <p>It's kept unencrypted in this browser on this computer, so use a password you don't use for email, banking or anything else.</p>
 <div class="grid"><label>Email<input id="l-email" type="email" autocomplete="off"></label><label>Password<input id="l-pass" type="password" autocomplete="new-password"></label></div>
 <div class="bar"><button type="button" id="l-save" class="go">Save sign-in</button><button type="button" id="l-off">Forget it</button></div>
@@ -39,6 +39,11 @@
 <section id="s-q-arrange"><h2>Working arrangements</h2><div class="grid" id="arrange"></div></section>
 <section id="s-q-legal"><h2>Background and conflicts</h2><p>Employers rely on these, so answer them exactly.</p><div class="grid" id="legal"></div></section>
 <section id="s-q-personal"><h2>Personal questions</h2><p>These are usually voluntary. Leave them blank to answer each time yourself, or enter "Prefer not to say".</p><div class="grid" id="personal"></div></section>
+<section id="s-agree"><h2>Terms and cookies</h2>
+<label class="check"><input type="checkbox" id="agree">Tick terms, privacy and “my information is true” boxes for me</label>
+<p>Ticking one is your agreement, so each is listed for you to read before you press Submit. Signatures, background checks, giving up legal rights, marketing and anything unclear are still left to you.</p>
+<label class="check"><input type="checkbox" id="cookies">Turn down optional cookies on cookie notices</label>
+<p>A notice that can only be accepted is left to you.</p></section>
 <section id="s-q-saved"><h2>Remembered answers</h2><p>Added when you press "Remember my answers" on a form. You can also add one here, with the question worded as the form words it.</p>
 <div class="grid"><label>Question<input id="q-new"></label><label>Your answer<input id="a-new"></label></div><div class="bar"><button type="button" id="qa-add">Add this answer</button></div><ul id="saved" class="rows"></ul></section>
 <section id="s-wipe-all"><h2>Delete my data</h2><p>Removes your details, sign-in, resumes and remembered answers from this browser.</p><button type="button" id="wipe" class="danger">Delete everything</button></section>

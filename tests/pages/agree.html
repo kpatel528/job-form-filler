@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><title>Data Intern at Birch Labs</title><style>label,fieldset,p{display:block;margin:8px}#cookie-banner{position:fixed;bottom:0;background:#eee;padding:12px}</style>
+<p>Serve the extension's folder, open this page and run <code>await agree()</code>. Each box says in <code>data-want</code> whether it should be ticked.</p>
+<form id="f"><h1>Data Intern</h1><label>First name * <input name="fn" required></label><label>Last name * <input name="ln" required></label><label>Email * <input name="email" required></label>
+<label><input type="checkbox" data-want="1" name="t" required>I agree to the terms and conditions *</label>
+<label><input type="checkbox" data-want="1" name="p">I have read the Privacy Notice and accept it</label>
+<label><input type="checkbox" data-want="1" name="c">I certify that my answers are true and complete</label>
+<p>By applying you accept our terms of use.</p><label><input type="checkbox" data-want="1" name="bare">I agree</label>
+<label><input type="checkbox" data-want="0" name="b" required>I agree to a background check under the privacy policy *</label>
+<label><input type="checkbox" data-want="0" name="m">Send me marketing emails. I accept the privacy policy</label>
+<label><input type="checkbox" data-want="0" name="w">I certify I am legally authorized to work in Canada and this information is true</label>
+<fieldset><legend>Do you accept our privacy policy? *</legend><label><input type="radio" data-want="1" name="r">I accept</label><label><input type="radio" data-want="0" name="r">I do not accept</label></fieldset>
+<label>I acknowledge the terms and conditions * <select name="s" required><option value="">Select...</option><option>Yes</option><option>No</option></select></label>
+<label>Signature: I certify the information is true * <input name="sig" required></label><button>Submit</button></form>
+<div id="cookie-banner"><p>We use cookies.</p><button type="button" data-c="accept">Accept all</button><button type="button" data-c="reject">Reject all</button></div>
+<div role="dialog" id="privacy"><p>Consent to share your profile?</p><button type="button" data-c="wrong">Decline</button></div>
+<script>
+const pressed = []; let sent = false;
+document.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => { pressed.push(b.dataset.c); if (b.dataset.c !== "wrong") document.querySelector("#cookie-banner").hidden = true; }));
+document.querySelector("#f").onsubmit = (e) => { e.preventDefault(); sent = true; };
+window.agree = async (on = true) => {
+  document.querySelector("#f").reset(); pressed.length = 0;
+  const profile = { basics: { firstName: "Asha", lastName: "Rao", email: "asha@example.com" }, answers: {}, agree: on };
+  window.chrome = { runtime: { sendMessage: async (m) => (m?.type === "details" ? { profile, resumes: [], saved: [] } : { value: m?.type === "resumes" ? [] : null }) } };
+  for (const f of ["lib/match.js", "lib/page.js", "fill.js"]) (0, eval)(await (await fetch("/" + f, { cache: "no-store" })).text());
+  const cookies = [__jrPage.noCookies(), __jrPage.noCookies()], r = await __jobFormFiller.run();
+  const wrong = [...document.querySelectorAll("[data-want]")].filter((x) => x.checked !== (on && x.dataset.want === "1")).map((x) => x.name);
+  const first = document.querySelector("[name=t]"), before = first.checked;
+  if (on) { first.click(); await __jobFormFiller.run("again"); } // you changed your mind: it must stay unticked
+  return { unticked: on ? before && !first.checked : null, wrong, list: document.querySelector("select").value, signature: document.querySelector("[name=sig]").value, cookies, pressed: [...pressed], sent, agreed: r.agreed, needs: r.needs };
+};
+// A sign-up form: the terms box is ticked, the marketing one isn't, and Create Account is never pressed.
+window.signup = async () => {
+  const d = document.createElement("form"); let made = false;
+  d.innerHTML = '<input type="email" name="email"><input type="password"><input type="password"><div><input type="checkbox" id="a1"><label for="a1">Yes, I have read and consent to the terms and conditions.*</label></div><div><input type="checkbox" id="a2"><label for="a2">Email me about future jobs</label></div><button>Create Account</button>';
+  d.onsubmit = (e) => { e.preventDefault(); made = true; };
+  document.body.replaceChildren(d);
+  for (const f of ["lib/match.js", "lib/signin.js"]) (0, eval)(await (await fetch("/" + f, { cache: "no-store" })).text());
+  return { mode: __jrSignIn.mode(), ok: __jrSignIn.agree(), terms: a1.checked, marketing: a2.checked, made };
+};
+</script>

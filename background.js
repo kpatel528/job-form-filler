@@ -91,13 +91,14 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
 // ---------- filling one page ----------
 // On a sign-in or sign-up page the icon puts your saved email and password in. You press the button.
 async function signInPage(tabId) {
-  const { login } = await chrome.storage.local.get("login"), target = { tabId };
+  const { login, profile } = await chrome.storage.local.get(["login", "profile"]), target = { tabId };
   await chrome.scripting.executeScript({ target, files: ["lib/signin.js"] });
   const [{ result: mode }] = await chrome.scripting.executeScript({ target, func: () => globalThis.__jrSignIn.mode() });
   if (!mode) return false;
   const ok = login?.email && login?.password && (await chrome.scripting.executeScript({ target, func: (c) => globalThis.__jrSignIn.fill(c), args: [login] }))[0].result;
+  const ticked = ok && mode === "up" && profile?.agree && (await chrome.scripting.executeScript({ target, func: () => globalThis.__jrSignIn.agree() }))[0].result;
   await chrome.scripting.executeScript({ target, func: (t, m) => globalThis.__jobFormFiller.showNote(t, m), args: !login?.password ? ["This page wants a sign-in", "Add your job-site email and password on My details, and this button will fill them in."] : !ok ? ["I couldn't fill this sign-in", "Please type it yourself."]
-    : mode === "in" ? ["Email and password filled", "Press Sign In. If you don't have an account here yet, open Create Account and press this extension's icon again."] : ["Sign-up form filled", "Read the terms, tick the box if you agree, then press Create Account. If you already have an account, open Sign In and press this extension's icon again."] });
+    : mode === "in" ? ["Email and password filled", "Press Sign In. If you don't have an account here yet, open Create Account and press this extension's icon again."] : ["Sign-up form filled", `${ticked ? "I ticked the terms. Read them, untick the box if you don't agree," : "Read the terms, tick the box if you agree,"} then press Create Account. If you already have an account, open Sign In and press this extension's icon again.`] });
   return true;
 }
 async function fillTab(tab) {
@@ -106,6 +107,10 @@ async function fillTab(tab) {
   if (isBanned(tab.url || "")) return notice(tab.id, "Turned off on this site, whose rules forbid automation");
   try {
     await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: FILES });
+    if (profile.cookies !== false) {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["lib/page.js"] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.__jrPage?.noCookies() });
+    }
     if (canSignIn(tab.url) && (await signInPage(tab.id))) return;
     const run = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: async () => { try { return await globalThis.__jobFormFiller.run(); } catch (e) { globalThis.__jobFormFiller.showError(e.message); return { fields: 1 }; } } });
     if (!run.some((r) => r.result?.fields || r.result?.review)) {

@@ -195,3 +195,20 @@ test("only the resume for this job counts as this job's", () => {
   assert.deepEqual(f(1.5, 2.5, 2, 1), [2.5]); assert.deepEqual(f(3, 2.5, 2), [3]); assert.deepEqual(f(2, 1.99, 1.6), [2, 1.99]);
   assert.deepEqual(f(1.6, 1, 0), []); assert.deepEqual(f(), []);
 });
+
+test("only plain terms, privacy and truth boxes may be ticked", () => {
+  for (const l of ["I agree to the terms and conditions *", "I have read and accept the Privacy Policy", "Yes, I have read and consent to the terms and conditions.", "I acknowledge that I have read the Candidate Privacy Notice", "I certify that the information provided is true and complete",
+    "I certify that all information in this application is true, accurate and complete. I understand that false statements may lead to dismissal.", "I consent to the collection and use of my personal information for this application", "By checking this box, you agree to our Terms of Use", "J'accepte les conditions d'utilisation", "J'ai lu la politique de confidentialité"]) assert.equal(M.agreeable(l), true, l);
+  for (const l of ["Signature", "I agree", "I have read and understand the above", "I agree to a background check and the terms and conditions", "I agree to the arbitration terms and conditions", "I waive my rights under the terms and conditions", "I agree to receive marketing emails under the privacy policy", "Keep me in your talent community. Privacy policy",
+    "I certify that I am legally authorized to work in Canada and this information is true", "I confirm I am a Canadian citizen", "I certify I have 5 years of experience and my information is accurate", "I do not agree to the terms and conditions", "I agree to receive text messages. Terms of service", "Read our privacy policy", "I consent to the use of AI on my personal information",
+    "I confirm my SIN is correct and the information is true", "By signing, I certify that the information is true"]) assert.equal(M.agreeable(l), false, l);
+  assert.equal(M.agreeable("I agree", "By submitting this form you accept our terms of use."), true);
+  assert.equal(M.agreeable("I agree", "I authorize a criminal record check under the privacy policy."), false);
+});
+test("agreeing picks the one option that agrees", () => {
+  const pick = (o) => M.choose(o, { yesno: true, agree: true }, "agree");
+  assert.equal(pick(["Select...", "I agree", "I do not agree"]), 1);
+  assert.equal(pick(["No", "Yes"]), 1);
+  assert.equal(pick(["I don't accept", "I accept"]), 1);
+  assert.equal(pick(["Disagree", "Maybe"]), -1);
+});

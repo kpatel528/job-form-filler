@@ -3,11 +3,11 @@
 <script>
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)), out = document.querySelector("#out"), files = {};
 // Every job here has the number 5550123 in its link, unless `url` says otherwise.
-const CASES = { choose: { then: "profile" }, gone: {}, careers: {}, review: {}, between: {}, status: {}, thanks: {}, resume: { at: "choose", mode: "resume" }, nolink: { url: "" } };
+const CASES = { choose: { then: "profile" }, gone: {}, careers: {}, review: {}, between: {}, status: {}, thanks: {}, resume: { at: "choose", mode: "resume" }, nolink: { url: "" }, terms: { agree: true } };
 window.bench = { base: "/", frame() { const f = document.createElement("iframe"); out.append(f); return f; }, source: async (f) => (files[f] ??= await (await fetch("/" + f, { cache: "no-store" })).text()) };
 async function one(name) {
   const c = CASES[name], at = c.at || name, jobs = [{ id: 1, title: "Data Intern", company: "Birch Labs", built: true, locations: ["Toronto, ON"], relevance: 80, posted_at: new Date().toISOString(), url: c.url ?? `${location.origin}/tests/pages/employer.html?at=${at}&job=5550123` }];
-  out.replaceChildren(); Object.assign(bench, { jobs, told: [], kept: null }); window.pressedSubmit = false;
+  out.replaceChildren(); Object.assign(bench, { jobs, told: [], kept: null }); window.pressedSubmit = false; window.cookies = ""; bench.agree = !!c.agree;
   const html = (await bench.source("queue.html")).replace("<head>", `<head><base href="${location.origin}/">`).replace('<script type="module" src="queue.js">', `<script type="module" src="/tests/bench/stub.js?${Math.random()}"></` + 'script><script type="module" src="queue.js">');
   const f = bench.frame(); f.srcdoc = html;
   for (let i = 0; !f.contentDocument?.querySelector("#list .tag"); i++) { if (i > 400) throw new Error("The list never appeared"); await wait(20); }
@@ -22,7 +22,7 @@ async function one(name) {
   }
   await wait(3500); // the list page looks at waiting tabs every three seconds
   const li = [...d.querySelectorAll(`#${where()} li`)].find((x) => /Data Intern/.test(x.textContent));
-  return { case: name, in: where(), says: li?.querySelector("small")?.textContent.trim(), buttons: [...li.querySelectorAll("button")].map((b) => b.textContent).join("/"), told: bench.told.map((x) => `${x.outcome}: ${x.note}`), pressedSubmit };
+  return { case: name, in: where(), says: li?.querySelector("small")?.textContent.trim(), buttons: [...li.querySelectorAll("button")].map((b) => b.textContent).join("/"), told: bench.told.map((x) => `${x.outcome}: ${x.note}`), pressedSubmit, cookies: window.cookies };
 }
 window.leaves = async (names = Object.keys(CASES)) => { const r = (window.result = []); for (const n of names) r.push(await one(n).catch((e) => ({ case: n, failed: e.message }))); window.done = true; return r; };
 </script>
