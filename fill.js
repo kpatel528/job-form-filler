@@ -650,7 +650,8 @@ globalThis.__jobFormFiller ??= (() => {
     return summary();
   }
 
-  const slotFile = (f) => (f.slot ? f.el.querySelector("[id$=_attachDownloadLabelLink]")?.textContent.trim() || "" : ""), holds = (f) => !!(f.el.files?.length || slotFile(f));
+  // An empty box can keep its own words ("Upload a CV") hidden where a file's name goes, so only a name that shows counts.
+  const slotFile = (f) => { const a = f.slot && f.el.querySelector("[id$=_attachDownloadLabelLink]"); return a && visible(a) ? a.textContent.trim() : ""; }, holds = (f) => !!(f.el.files?.length || slotFile(f));
   const ownNames = () => [auto?.resume?.name, auto?.papers?.name].filter(Boolean);
   // A drawn box can show the resume from your last application there, so only this job's own file counts.
   const holdsFile = () => scan().some((f) => isResumeField(f) && !f.slot && f.el.files?.length) || ownNames().some((n) => document.body.innerText.includes(n));
@@ -755,14 +756,38 @@ globalThis.__jobFormFiller ??= (() => {
     const old = slotFile(f);
     if (old === file.name) return ok;
     if (old) return `The ${name} box already holds ${old}. Remove it on the page, then press Attach.`;
-    const inputs = () => [...document.querySelectorAll("input[type=file]")], had = new Set(inputs());
-    (f.el.querySelector("[id$=_attachIcon],.addAttachments") || f.el.querySelector("button,[role=button]"))?.click();
-    const input = await until(() => inputs().find((x) => !had.has(x)), 4000);
+    const input = await openSlot(f);
     if (!input) return `I couldn't open the ${name} box. Press Download, then add the file yourself.`;
+    const before = refusal(boxFor(what)), pop = input.closest(POPUP), done = () => { const now = boxFor(what); return !!now && slotFile(now) === file.name; };
+    const why = () => { const now = refusal(boxFor(what)); return now === before ? "" : now; };
     give(input);
-    await until(() => { const now = boxFor(what); return now && slotFile(now) === file.name; }, 30000);
-    const now = boxFor(what);
-    return now && slotFile(now) === file.name ? ok : no;
+    await until(() => done() || why(), 1500);
+    // Some pop-ups wait for their own Upload button. Only that one, in that pop-up, is ever pressed.
+    if (!done() && !why() && pop && visible(pop)) [...pop.querySelectorAll("button,[role=button]")].find((b) => visible(b) && !b.disabled && /^upload$/i.test(b.textContent.trim()))?.click();
+    await until(() => done() || why(), 30000);
+    return done() ? ok : why() ? `The site didn't accept ${file.name}. It says: ${why()}` : no;
+  }
+  const POPUP = ".sfoverlaycontainer,[role=dialog],[role=alertdialog],[role=menu]";
+  const refusal = (f) => (f ? [...new Set([...f.el.querySelectorAll("[id$=_validationMsg],.rcmValidationMsgArea,[role=alert]")].filter(visible).map((e) => e.textContent.replace(/\s+/g, " ").trim()))].filter(Boolean).join(" ").slice(0, 200) : "");
+  // Presses the plus of a drawn upload box and returns the file box behind it. The computer's own file window is kept shut: the file is already here.
+  async function openSlot(f) {
+    const icon = f.el.querySelector("[id$=_attachIcon],.addAttachments") || f.el.querySelector("button,[role=button]");
+    if (!icon || icon.matches(".removeAttachments")) return null; // a bin: pressing it would delete a file
+    const inputs = () => [...document.querySelectorAll("input[type=file]")], shows = (x) => { const p = x.closest(POPUP); return !!p && visible(p); };
+    const mouse = (el, ...types) => types.forEach((t) => el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true })));
+    if (inputs().some(shows)) { mouse(document.body, "mousedown", "mouseup"); await until(() => !inputs().some(shows), 600); } // a pop-up left open may belong to another box
+    const had = new Set(inputs()), open = new Set([...document.querySelectorAll(POPUP)].filter(visible));
+    let asked = null;
+    const hold = (e) => { const x = e.composedPath()[0]; if (x?.matches?.("input[type=file]")) { asked = x; e.preventDefault(); } };
+    window.addEventListener("click", hold, true);
+    try {
+      const found = () => asked || inputs().find((x) => !had.has(x)) || inputs().find((x) => had.has(x) && shows(x) && !open.has(x.closest(POPUP)));
+      const choice = () => [...document.querySelectorAll(POPUP)].filter((p) => visible(p) && !open.has(p)).flatMap((p) => [...p.querySelectorAll("button,a,li,[role=button],[role=menuitem]")]).find((b) => visible(b) && /^(upload|choose|select|browse)( a file)?( from)?( my| your| this)?( (device|computer))$/i.test(b.textContent.replace(/\s+/g, " ").trim()));
+      icon.click();
+      await until(() => found() || choice(), 8000);
+      if (!found() && choice()) { choice().click(); await until(found, 4000); }
+      return found() || null;
+    } finally { window.removeEventListener("click", hold, true); }
   }
 
   const onPage = (name) => document.body.innerText.includes(name) || scan().some((f) => f.kind === "file" && [...(f.el.files || [])].some((y) => y.name === name));
@@ -1018,10 +1043,10 @@ globalThis.__jobFormFiller ??= (() => {
     const box = scan().some(isResumeField), out = h("ul"), note = h("small"), said = h("p");
     const find = h("input", { type: "search", value: typed, placeholder: "Company, job title or file name", ariaLabel: "Search your resumes", autocomplete: "off" });
     said.setAttribute("role", "status"); note.setAttribute("role", "status");
-    const doing = (work, x, text) => async (e) => { const b = e.currentTarget; b.disabled = true; said.textContent = text; const end = await work(x).catch((err) => err.message); live.show(); showAttached(); live.said.textContent = end; b.disabled = false; };
+    const doing = (work, x, text) => async (e) => { const b = e.currentTarget; b.disabled = true; live.about = x; b.closest("li").append(said); said.textContent = text; said.scrollIntoView({ block: "nearest" }); const end = await work(x).catch((err) => err.message); live.about = x; live.show(); showAttached(); live.said.textContent = end; b.disabled = false; live.said.scrollIntoView({ block: "nearest" }); };
     // Another job's letter is never offered here. Without a resume for this job you may pick any, so its letter comes along.
     const ours = () => M.forThisJob(resumes), withPapers = (x) => needsPapers(x.papers) && (!ours().length || ours().includes(x));
-    const item = (x) => h("li", {}, h("div", { className: "it" }, x.label || x.name, h("small", { textContent: [ours().includes(x) ? "Built for this job" : ours().length && x.here ? "For another job at this company" : x.here ? "Built for this company" : "", x.ref || "", x.at ? `made ${new Date(x.at).toLocaleDateString([], { month: "short", day: "numeric" })}` : "", x.label ? x.name : "Your own file"].filter(Boolean).join(" · ") }),
+    const item = (x) => h("li", { of: x }, h("div", { className: "it" }, x.label || x.name, h("small", { textContent: [ours().includes(x) ? "Built for this job" : ours().length && x.here ? "For another job at this company" : x.here ? "Built for this company" : "", x.ref || "", x.at ? `made ${new Date(x.at).toLocaleDateString([], { month: "short", day: "numeric" })}` : "", x.label ? x.name : "Your own file"].filter(Boolean).join(" · ") }),
       ...(withPapers(x) ? papersRow(x) : []),
       h("div", { className: "row tight" }, ...(box ? [h("button", { className: "b", textContent: withPapers(x) ? "Attach resume only" : "Attach", ariaLabel: `Attach ${x.label || x.name}`, onclick: doing(attachPicked, x, "Attaching…") })] : []), h("button", { className: "b", textContent: withPapers(x) ? "Download resume" : "Download", ariaLabel: `Download ${x.label || x.name}`, onclick: doing(download, x, "Getting the file…") })), ...more(x)));
     // This job's posting leaves one or both out. You can still send them: a new letter costs a little, so it says so first.
@@ -1045,6 +1070,9 @@ globalThis.__jobFormFiller ??= (() => {
       const mine = q ? [] : ours(), rest = mine.length ? here.filter((x) => !mine.includes(x)) : [];
       out.replaceChildren(...(mine.length ? mine : hits).slice(0, most).map(item));
       if (rest.length) out.append(h("li", {}, h("details", { open: othersOpen, ontoggle: (e) => { othersOpen = e.currentTarget.open; } }, h("summary", { textContent: `Resumes for other jobs here (${rest.length})` }), h("ul", {}, ...rest.slice(0, 8).map(item)))));
+      // What happened shows under the resume you pressed, not below a long list.
+      const at = live?.about && [...out.querySelectorAll("li")].find((li) => li.of === live.about);
+      if (at) at.append(said); else out.after(said);
       note.textContent = asking ? "Getting your resumes from Job Radar…" : (q ? (hits.length ? `${hits.length} found${hits.length > most ? `, showing ${most}. Type more to narrow it down.` : ""}` : `No resume matches "${q}".`)
         : !resumes.length ? "No resumes yet. Add one in My details, or connect Job Radar." : mine.length ? "" : here.length ? `${here.length === 1 ? "1 resume is" : `${here.length} resumes are`} already built for this company.` : "No resume is built for this company yet. These are your newest, or search all of them.")
         + (listError ? ` The list from Job Radar is missing: ${listError}` : "");

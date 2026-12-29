@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Data Intern - Birch Labs</title>
+<!-- Made-up employer pages for tests/pages/leaves.html: ?at= names the page, and the address only carries the job's number where a real site's would. -->
+<style>body{font:15px sans-serif;margin:20px}</style><main id="app"></main>
+<script>
+const at = new URLSearchParams(location.search).get("at"), go = (x) => `employer.html?at=${x}`, about = "<p>You will clean data, build dashboards and explain the results to the people who asked for them.</p>".repeat(12);
+const form = (next, more = "") => `<h2>Step 1</h2><form onsubmit="return false"><label>First name * <input id="f" required></label><label>Last name * <input id="l" required></label><label>Email * <input id="e" type="email" required></label><label>Phone * <input id="p" type="tel" required></label>${more}<button type="button" onclick="location.href='${next}'">Next</button></form>`;
+if (at === "careers" && /job=/.test(location.search)) location.replace(go("careers"));
+const PAGES = {
+  // Opens on the job, wants a choice from you, then carries on at an address without the job's number: the way SuccessFactors does it.
+  choose: `<h1>Data Intern</h1>${about}<p>Choose how you would like to begin.</p>`,
+  profile: `<h1>Welcome back</h1><p>Your profile is being prepared for this application.</p>`,
+  gone: `<h1>The page you are looking for doesn't exist.</h1>`,
+  careers: `<h1>Careers at Birch Labs</h1>${about}`,
+  review: form(go("review2")), review2: `<h2>Review</h2><p>First name Asha</p><p>Once your application has been submitted, you can't change it.</p><button onclick="window.top.pressedSubmit=true">Submit application</button>`,
+  between: form(go("between2")), between2: `<h2>Thank you for your interest in joining Birch Labs</h2><p>Two short questions are left.</p>`,
+  status: form(go("status2")), status2: `<h2>My applications</h2><table><tr><td>Office Clerk</td><td>Application submitted</td></tr><tr><td>Data Intern</td><td>Not submitted</td></tr></table>`,
+  thanks: form(go("thanks2")), thanks2: `<h1>Thank you for applying!</h1><p>We've received your application.</p>`,
+};
+document.querySelector("#app").innerHTML = PAGES[at];
+</script></html>

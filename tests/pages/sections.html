@@ -1,7 +1,10 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><title>Career Opportunities</title>
 <!-- A made-up application in the style of SAP SuccessFactors: closed sections, lists that open in a pop-up, circles without real radio
      boxes, dates inside nested shadow roots, and upload boxes that open a small menu first. The markup follows public recordings of such
-     forms. ?open=1 starts with the sections open. ?redraw=1 draws the whole form again after an upload, ?redraw=empty also empties it. In the console: await go() -->
+     forms. ?open=1 starts with the sections open. ?redraw=1 draws the whole form again after an upload, ?redraw=empty also empties it. In the console: await go()
+     ?box= draws the upload boxes the other ways these sites do: words (an empty box hides its own name where a file name goes), kept (the pop-up is hidden,
+     never removed), menu (the file box is only made once "Upload from Device" is pressed), browse (its own Browse and Upload buttons). ?no=1: the site
+     refuses the file. In the console, after go(): await press("maple") searches for a resume and presses Attach. -->
 <style>body{font:14px sans-serif;margin:0 0 300px}.bar{background:#000;color:#fff;padding:10px;margin-top:8px}.displayNone{display:none}.RCMFormField{display:inline-block;width:300px;vertical-align:top;margin:8px}label{display:block}
 .hiddenAriaContent,.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}.radioCheck{display:inline-block;margin-right:12px;cursor:pointer}[role=radio]{display:inline-block;width:14px;height:14px;border:1px solid #333;border-radius:9px}[role=radio][aria-checked=true]{background:#333}
 .sfoverlaycontainer{position:absolute;left:340px;top:200px;background:#fff;border:1px solid #999;max-height:260px;overflow:auto;z-index:9}ul{list-style:none;margin:0;padding:4px}</style>
@@ -30,14 +33,14 @@ const DRAW = {
   pick: (l, id, m, o) => field(l, id, m, `<span class="sfCascadingPicklist"><div class="paginatedPicklistContainer"><div class="sr-only"><div role="status" aria-live="polite"></div></div><input aria-label="${l}" autocomplete="off" type="text" placeholder="${NONE}" aria-owns="${n}:_listSelect" role="combobox" class="rcmpaginatedselectinput" aria-required="${!!m}" aria-expanded="false" id="${n}:_input" data-o='${JSON.stringify(o).replace(/'/g, "&#39;")}' value="${values[id] || ""}"><button aria-label="${l}" tabindex="-1" class="rcmpaginatedselectbutton" type="button">▾</button></div></span>`),
   radio: (l, id, m, o) => `<div class="RCMFormField" data-id="${id}"><label class="rcmFormQuestionLabel" id="${n}:q">${m ? '<span class="requiredField" aria-hidden="true">*</span>' : ""}${l}</label><div class="radioGroup" role="radiogroup" aria-labelledby="${n}:q" aria-required="${!!m}">${o.map((x) => `<span class="radioCheck"><span role="radio" aria-checked="${values[id] === x}" tabindex="-1"></span> <span class="radioLabel">${x}</span></span>`).join("")}</div></div>`,
   date: (l, id, m) => field(l, id, m, `<x-date-picker accessible-name="${l}" data-id="${id}"></x-date-picker>`),
-  file: (l, id, m) => field(l, id, m, `<div class="attachWrapper"><span class="${files[id] ? "successBtn" : ""}" id="${n}:_attach">${files[id] ? `<a href="#" id="${n}:_attachDownloadLabelLink">${files[id].name}</a>` : `Upload a ${l}`}</span><span role="button" tabindex="0" id="${n}:_attachIcon" data-kind="${files[id] ? "bin" : "plus"}" title="${files[id] ? "Delete" : "Add"} ${l}">${files[id] ? "✕" : "＋"}</span></div>`, "attachmentField"),
+  file: (l, id, m) => field(l, id, m, `<div class="attachWrapper"><span class="${files[id] ? "successBtn" : ""}" id="${n}:_attach">${files[id] ? `<a href="#" id="${n}:_attachDownloadLabelLink">${files[id].name}</a>` : `Upload a ${l}${Q.get("box") === "words" ? `<span class="displayNone"><span id="${n}:_attachDownloadLabelLink">Upload a ${l}</span></span>` : ""}`}</span><span role="button" tabindex="0" id="${n}:_attachIcon" data-kind="${files[id] ? "bin" : "plus"}" title="${files[id] ? "Delete" : "Add"} ${l}">${files[id] ? "✕" : "＋"}</span></div>`, "attachmentField"),
 };
 class DatePicker extends HTMLElement { connectedCallback() { const a = this.attachShadow({ mode: "open" }), b = document.createElement("div"); a.append(b); b.attachShadow({ mode: "open" }).innerHTML = `<input type="text" placeholder="MM/DD/YYYY" aria-label="${this.getAttribute("accessible-name")}">`; const i = b.shadowRoot.querySelector("input"); i.addEventListener("change", () => (values[this.dataset.id] = i.value)); } }
 customElements.define("x-date-picker", DatePicker);
 let open = !!Q.get("open");
 function draw() { app.innerHTML = FORM.map(([t, fs]) => `<div class="rcmFormSection"><div class="bar rcmFormSectionTopBar" role="button" aria-expanded="${open}"><span aria-hidden="true">▸</span><span>${t}</span></div><div class="rcmFormSectionContent ${open ? "" : "displayNone"}">${fs.map(([k, l, id, m, o]) => { n += 4; return DRAW[k](l, id, m, o); }).join("")}</div></div>`).join(""); }
 draw();
-let popup; const shut = () => { popup?.remove(); popup = null; };
+let popup; const shut = () => { if (popup && popup === window.keptPopup) popup.style.display = "none"; else popup?.remove(); popup = null; };
 async function list(box, filter = "") {
   shut(); await wait(filter ? 700 : 450); shut();
   popup = document.createElement("div"); popup.className = "sfoverlaycontainer"; popup.owner = box;
@@ -59,16 +62,32 @@ document.addEventListener("mousedown", (e) => { if (popup && !popup.contains(e.t
 document.addEventListener("input", (e) => { const t = e.target; if (t.matches(".rcmpaginatedselectinput")) list(t, t.value); else if (t.name) values[t.name] = t.value; });
 async function menu(id) {
   shut(); await wait(250);
+  const how = Q.get("box"), take = async (e) => {
+    const f = e.target.files[0], c = app.querySelector(`[data-id=${id}] .attachWrapper`); if (!f) return;
+    window.sent = (window.sent || 0) + 1; e.target.value = ""; shut(); c.firstChild.textContent = "Uploading..."; await wait(900);
+    if (Q.get("no")) { c.firstChild.textContent = "Upload"; c.insertAdjacentHTML("afterend", `<div role="alert" class="rcmValidationMsgArea">This file type is not allowed.</div>`); return; }
+    files[id] = f;
+    if (Q.get("redraw")) { if (Q.get("redraw") === "empty") for (const k in values) delete values[k]; return draw(); }
+    c.closest(".RCMFormField").outerHTML = DRAW.file(FORM[0][1].find((x) => x[2] === id)[1], id, id === "resume");
+  };
+  if (how === "kept" && window.keptPopup) { popup = window.keptPopup; popup.style.display = ""; popup.querySelector("input").onchange = take; return; }
   popup = document.createElement("div"); popup.className = "sfoverlaycontainer"; popup.setAttribute("role", "dialog");
-  popup.innerHTML = 'Select a source for your file upload <label>Upload from Device <input type="file" class="fileUpload" style="opacity:0;width:2px"></label>'; document.body.append(popup);
-  popup.querySelector("input").onchange = async (e) => { const f = e.target.files[0]; shut(); const c = app.querySelector(`[data-id=${id}] .attachWrapper`); c.firstChild.textContent = "Uploading..."; await wait(900); files[id] = f; if (Q.get("redraw")) { if (Q.get("redraw") === "empty") for (const k in values) delete values[k]; return draw(); } c.closest(".RCMFormField").outerHTML = DRAW.file(FORM[0][1].find((x) => x[2] === id)[1], id, id === "resume"); };
+  popup.innerHTML = how === "menu" ? '<ul role="menu"><li role="menuitem">Upload from Dropbox</li><li role="menuitem">Upload from Device</li></ul>'
+    : how === "browse" ? '<h3>Upload a file</h3><input type="file" hidden><button type="button">Browse</button> <button type="button">Upload</button> <button type="button">Cancel</button>'
+    : 'Select a source for your file upload <label>Upload from Device <input type="file" class="fileUpload" style="opacity:0;width:2px"></label>';
+  document.body.append(popup);
+  const input = popup.querySelector("input");
+  if (how === "menu") popup.querySelectorAll("li").forEach((li, i) => (li.onclick = () => { if (!i) { window.wrong = (window.wrong || 0) + 1; return; } const x = document.createElement("input"); x.type = "file"; x.style.display = "none"; x.onchange = take; x.addEventListener("click", (e) => setTimeout(() => { if (!e.defaultPrevented) window.choosers = (window.choosers || 0) + 1; })); document.body.append(x); x.click(); }));
+  else if (how === "browse") { const [go, up] = popup.querySelectorAll("button"); go.onclick = () => input.click(); up.onclick = () => take({ target: input }); }
+  else input.onchange = take;
+  if (how === "kept") window.keptPopup = popup;
 }
 
 // ---------- the extension, with a made-up person ----------
 const PDF = btoa("%PDF-1 made up"), profile = { basics: { firstName: "Asha", lastName: "Rao", email: "asha@example.com", phone: "416-555-0142", street: "1 Example Street", city: "Toronto", province: "Ontario", postal: "M5V 2T6", country: "Canada" },
   education: [{ school: "Example College", degree: "Bachelor's Degree", field: "Software Engineering", gpa: "3.7", start: "2023-09", end: "2027-12" }], experience: [], answers: { work: { canada: { authorized: "yes", sponsor: "no" } }, english: "Fluent", coop: "yes", coopTerms: "2", gpaPercent: "82", events: "no" } };
 window.asked = [];
-const built = [{ id: 7, name: "Asha_Example_Firm.pdf", company: "Example Firm", title: "Analyst Intern - Data & Technology Enablement", at: "2027-01-05" }, { id: 8, name: "Asha_Maple.pdf", company: "Maple", title: "Junior Analyst", at: "2027-01-06" }];
+const built = [{ id: 7, name: "Asha_Example_Firm.pdf", company: "Example Firm", title: "Analyst Intern - Data & Technology Enablement", at: "2027-01-05" }, { id: 8, name: "Asha_Maple.pdf", company: "Maple", title: "Junior Analyst", at: "2027-01-06" }, ...[1, 2, 3, 4, 5].map((i) => ({ id: 20 + i, name: `Asha_Maple_${i}.pdf`, company: `Maple ${i}`, title: "Junior Analyst", at: "2027-01-04" }))];
 let letter = null;
 const papers = () => ({ asks: { letter: true, transcript: true, one: Q.get("one") !== "0" }, letter, transcript: Q.get("transcript") || "ready", name: "Asha_Example_Firm_Application.pdf" });
 const REPLY = { details: () => ({ profile, saved: [], resumes: [] }), resumes: () => ({ value: built }), resume: () => ({ value: PDF }), papers: () => ({ value: papers() }), letter: async () => { await wait(1500); letter = { id: 30, name: "Cover_Letter_ExampleFirm.pdf" }; return { value: letter }; }, paper: () => ({ value: PDF }) };
@@ -81,5 +100,11 @@ window.go = async (opts, more) => {
   const t = performance.now(), r = await __jobFormFiller.run(opts); await wait(900);
   if (!r) __jobFormFiller.showEmpty(), await wait(1500);
   return { ms: Math.round(performance.now() - t), r, values, files: Object.fromEntries(Object.entries(files).map(([k, f]) => [k, f.name])), submitted, deleted, asked, panel: panel()?.innerText };
+};
+window.press = async (words, times = 1) => {
+  const find = panel().querySelector("input[type=search]"); find.value = words; find.dispatchEvent(new Event("input")); await wait(300);
+  for (let i = 0; i < times; i++) { [...panel().querySelectorAll("li button")].find((b) => b.textContent === "Attach").click(); await wait(300); for (let k = 0; k < 90 && [...panel().querySelectorAll("p[role=status]")].some((p) => /ing…$/.test(p.textContent)); k++) await wait(500); }
+  const p = [...panel().querySelectorAll("p[role=status]")].find((x) => x.textContent), a = p?.getBoundingClientRect(), b = panel().getBoundingClientRect();
+  return { said: p?.textContent, seen: !!p && a.top >= b.top && a.bottom <= b.bottom, files: Object.fromEntries(Object.entries(files).map(([k, f]) => [k, f.name])), sent: window.sent || 0, deleted, submitted, choosers: window.choosers || 0, wrong: window.wrong || 0 };
 };
 </script></html>

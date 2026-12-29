@@ -38,6 +38,8 @@ The list is grouped by when each job was posted: the last 24 hours first, then 1
 
 **Skip** takes a job off your list. **Already expired** does the same and marks it "maybe closed" in Job Radar. **Put back** undoes either (a skipped job only until you reload the page).
 
+Nothing else takes a job off your list. A link that looks closed or doesn't open leaves the job in line, with the reason on it, and **Select the first 5** passes over it. If the site's "thank you" page marked a job as applied and you never sent it, press **I didn't send it**.
+
 **I applied** is on every job, even one that is still being filled. Press it once you've submitted a form yourself: the filling stops and Job Radar marks the job as applied. Most of the time you won't need it, because the site's own "thank you for applying" page is noticed. Closing a job's tab never takes it off your list, and the extension never closes a tab itself: finished, expired and skipped jobs stay open until you close them.
 
 ## The Review page

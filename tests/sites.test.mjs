@@ -22,8 +22,8 @@ test("no submit wording ever counts as Next or Apply-and-continue", () => {
 test("closed and finished pages are told apart from open ones", () => {
   for (const t of ["This job is no longer available", "The job you are looking for is no longer open.", "Sorry, this position has been filled.", "We are no longer accepting applications", "The page you are looking for doesn't exist.", "Job not found"]) assert.ok(P.CLOSED.test(t), t);
   for (const t of ["Applications are reviewed weekly", "This position reports to the CTO", "Data Intern at Acme", "Applications close January 5"]) assert.ok(!P.CLOSED.test(t), t);
-  for (const t of ["Thank you for applying!", "Your application has been submitted", "We've received your application"]) assert.ok(P.DONE.test(t), t);
-  for (const t of ["Thank you for your interest", "Submit your application", "Start your application"]) assert.ok(!P.DONE.test(t), t);
+  for (const t of ["Thank you for applying!", "Your application has been submitted", "We've received your application", "Thank you for submitting your application", "Application submitted", "Your application was successfully submitted.", "You've applied", "Merci d'avoir postule"]) assert.ok(P.DONE.test(t), t);
+  for (const t of ["Thank you for your interest", "Submit your application", "Start your application", "Thank you for your interest in joining Birch Labs", "Once your application has been submitted, you can't change it", "If your application is received after Friday", "Your application is complete", "Application not submitted"]) assert.ok(!P.DONE.test(t), t);
 });
 test("the board list matches Job Radar's", { skip: !fs.existsSync("../job-radar/app/direct.py") }, () => {
   const py = fs.readFileSync("../job-radar/app/direct.py", "utf8").match(/BOARDS\s*=\s*[[(]([^\])]*)[\])]/)[1].match(/"[^"]+"/g).map((x) => x.slice(1, -1));
@@ -43,4 +43,9 @@ test("a page with another job's number is never taken for this job's", () => {
   assert.ok(otherJob(mine, w + "Business-Analyst----4-Months_R100031168-1/apply/applyManually"));
   for (const u of [mine + "/apply", mine.replace("-2", ""), mine.replace("-2", "-3"), "https://northbank.wd3.myworkdayjobs.com/en-US/Campus/userHome", "https://northbank.wd3.myworkdayjobs.com/login?x=1", ""]) assert.ok(!otherJob(mine, u), u);
   assert.ok(!otherJob("https://jobs.lever.co/acme/1", w + "X_R100031168")); // no number to go by
+});
+test("only you take a job off the list", () => {
+  const q = fs.readFileSync(new URL("../queue.js", import.meta.url), "utf8");
+  const closes = q.split("\n").filter((l) => /"closed"/.test(l) && /\b(record|set|unsure)\(/.test(l));
+  assert.ok(closes.length === 2 && closes.some((l) => l.startsWith("const expired =")) && closes.some((l) => l.startsWith("const set =")), closes.join("\n")); // the Already expired button, and what it calls
 });

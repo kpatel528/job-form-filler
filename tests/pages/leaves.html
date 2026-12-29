@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><title>What takes a job off the list</title><style>body{font:14px system-ui}iframe{width:900px;height:500px;border:1px solid #999}</style>
+<p>Serve the extension's folder, open this page and run <code>await leaves()</code>. Each made-up job goes through the real list page; the answer says where it ended up and what Job Radar was told.</p><div id="out"></div>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms)), out = document.querySelector("#out"), files = {};
+// Every job here has the number 5550123 in its link, unless `url` says otherwise.
+const CASES = { choose: { then: "profile" }, gone: {}, careers: {}, review: {}, between: {}, status: {}, thanks: {}, resume: { at: "choose", mode: "resume" }, nolink: { url: "" } };
+window.bench = { base: "/", frame() { const f = document.createElement("iframe"); out.append(f); return f; }, source: async (f) => (files[f] ??= await (await fetch("/" + f, { cache: "no-store" })).text()) };
+async function one(name) {
+  const c = CASES[name], at = c.at || name, jobs = [{ id: 1, title: "Data Intern", company: "Birch Labs", built: true, locations: ["Toronto, ON"], relevance: 80, posted_at: new Date().toISOString(), url: c.url ?? `${location.origin}/tests/pages/employer.html?at=${at}&job=5550123` }];
+  out.replaceChildren(); Object.assign(bench, { jobs, told: [], kept: null }); window.pressedSubmit = false;
+  const html = (await bench.source("queue.html")).replace("<head>", `<head><base href="${location.origin}/">`).replace('<script type="module" src="queue.js">', `<script type="module" src="/tests/bench/stub.js?${Math.random()}"></` + 'script><script type="module" src="queue.js">');
+  const f = bench.frame(); f.srcdoc = html;
+  for (let i = 0; !f.contentDocument?.querySelector("#list .tag"); i++) { if (i > 400) throw new Error("The list never appeared"); await wait(20); }
+  await wait(1200);
+  const d = f.contentDocument, where = () => ["needs", "ready", "boards", "list", "done", "closed"].find((id) => [...d.querySelectorAll(`#${id} li`)].some((li) => /Data Intern/.test(li.textContent)));
+  const rest = async (ms = 25000) => { for (const end = Date.now() + ms; Date.now() < end;) { await wait(150); if (d.querySelector("#stop").hidden && !/Working on it now/.test(d.querySelector("#list").textContent)) return; } };
+  if (c.mode) d.querySelector("#mode").value = c.mode;
+  d.querySelector("#list input").click(); d.querySelector("#start").click(); await wait(500); await rest();
+  if (c.then) { // you do your part on the page, then press Continue
+    out.lastChild.src = `/tests/pages/employer.html?at=${c.then}`; await wait(500);
+    [...d.querySelectorAll("#needs button")].find((b) => b.textContent === "Continue").click(); await wait(500); await rest();
+  }
+  await wait(3500); // the list page looks at waiting tabs every three seconds
+  const li = [...d.querySelectorAll(`#${where()} li`)].find((x) => /Data Intern/.test(x.textContent));
+  return { case: name, in: where(), says: li?.querySelector("small")?.textContent.trim(), buttons: [...li.querySelectorAll("button")].map((b) => b.textContent).join("/"), told: bench.told.map((x) => `${x.outcome}: ${x.note}`), pressedSubmit };
+}
+window.leaves = async (names = Object.keys(CASES)) => { const r = (window.result = []); for (const n of names) r.push(await one(n).catch((e) => ({ case: n, failed: e.message }))); window.done = true; return r; };
+</script>
