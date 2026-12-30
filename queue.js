@@ -759,7 +759,8 @@ function draw() {
   put("closed", [...by("closed"), ...past.filter((r) => r.state === "closed")], (j) => row({ ...j, note: `Closed${j.note ? `: ${j.note}` : ""}` }, sent(j), back(j)), "None.");
   put("noticed", past.filter((r) => r.state === "applied" && r.note === CONFIRMED), (j) => row({ ...j, note: `Marked ${new Date(j.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` }, unsent(j)));
   const n = waiting.filter((j) => j.pick).length, unseen = waiting.filter((j) => j.pick && !matches(j)).length;
-  $("#count").textContent = `${n} selected of ${waiting.length}${unseen ? ` (${unseen} not shown)` : ""}. ${waiting.filter(hasResume).length} have a resume, ${waiting.filter((j) => !hasResume(j)).length} don't yet.`;
+  const built = found.filter(hasResume).length;
+  $("#count").textContent = `${n} selected${unseen ? ` (${unseen} not shown)` : ""}. ${found.length}${found.length < waiting.length ? ` of ${waiting.length}` : ""} jobs shown: ${built} have a resume, ${found.length - built} don't yet.${loadedAt ? ` List from ${new Date(loadedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : ""}`;
   $("#start").disabled = run.on || !n || !fresh; $("#start").textContent = n ? `Start ${n} ${n === 1 ? "job" : "jobs"}` : "Start";
   // Where things stand, at the top and in the tab's own title, so it shows while you're on another tab.
   const you = by("needs").length, ready = by("ready").length;
@@ -798,7 +799,7 @@ $("#h-clear").onclick = async () => { history = []; await chrome.storage.local.r
 
 // Which Job Radar account a kept list came from, so it is never shown to another one.
 const whose = async () => { const { url, key } = await radar(); const { activeScope } = await chrome.storage.local.get("activeScope"); return url && key ? activeScope || [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url + key)))].slice(0, 8).join() : ""; };
-let fresh = false, loading = false, starting = false, loadId = 0, account = "", recovered = false; // Start waits for today's list, so a job you've dealt with elsewhere can't be opened from an old one
+let fresh = false, loading = false, starting = false, loadId = 0, loadedAt = 0, account = "", recovered = false; // Start waits for today's list, so a job you've dealt with elsewhere can't be opened from an old one
 function checkpoint() {
   if (!recovered || !account) return;
   const tabs = [...jobs.values()].filter((j) => j.tab && ["working", "needs", "ready", "board"].includes(j.state))
@@ -835,7 +836,7 @@ async function load() {
     if (account && owner !== account) return location.reload();
     account = owner;
     const conflicts = await resend();
-    const abroad = $("#abroad").checked, [q, r] = await Promise.all([api(`queue?order=newest&limit=1000${abroad ? "&abroad=true" : ""}`), api("report?days=7")]), was = new Map(jobs);
+    const abroad = $("#abroad").checked, [q, r] = await Promise.all([api(`queue?order=newest&limit=5000${abroad ? "&abroad=true" : ""}`), api("report?days=7")]), was = new Map(jobs);
     if (account !== await whose() || gen !== loadId) return;
     if (!abroad) chrome.storage.local.set({ list: { at: Date.now(), who: account, jobs: q.jobs } }).catch(() => { /* only a head start for next time */ });
     jobs.clear();
@@ -849,7 +850,7 @@ async function load() {
     if (gen !== loadId) return;
     $("#conn").textContent = `Connected to Job Radar.${times.length ? ` Job sheets sync at ${times.join(" and ")}.` : ""}${s ? ` Last sync ${new Date(s.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}: ${s.error || `${s.new} new`}.` : ""}`;
     if (conflicts.length) $("#conn").textContent += " Check Pipeline. Changes refused for " + conflicts.join(" · ");
-    if (gen === loadId) fresh = true;
+    if (gen === loadId) { fresh = true; loadedAt = Date.now(); }
   } catch (e) {
     if (gen === loadId) { fresh = false; $("#conn").textContent = e.message + " Refresh successfully before starting."; }
   } finally { if (gen === loadId) loading = false; }
@@ -859,6 +860,9 @@ $("#start").onclick = begin;
 $("#stop").onclick = () => { run.stop = true; draw(); $("#now").textContent = "Stopping after this step"; };
 $("#sound").onclick = () => tell("needs", "This is the sound", "You'll hear this when a form needs you.");
 $("#refresh").onclick = $("#abroad").onchange = load;
+// A page left open keeps the list it started with. Coming back to it reads the list again, but never during a run or while you're typing.
+const cameBack = () => { if (!document.hidden && loadedAt && Date.now() - loadedAt > 5 * 60000 && !loading && !starting && !run.on && document.activeElement?.tagName !== "TEXTAREA") load(); };
+document.addEventListener("visibilitychange", cameBack); addEventListener("focus", cameBack);
 $("#details").onclick = () => chrome.runtime.openOptionsPage();
 $("#mode").onchange = draw;
 $("#all").onclick = () => { let n = 0; for (const j of inOrder([...jobs.values()])) j.pick = j.state === "waiting" && !j.doubt && matches(j) && n++ < 5; draw(); };

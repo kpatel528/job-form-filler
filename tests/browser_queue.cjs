@@ -46,6 +46,23 @@ const { chromium } = require("playwright"), assert = require("node:assert/strict
   await p.reload();await p.locator("#ownN").waitFor();
   assert.deepEqual([await p.locator("#ownN").inputValue(),await p.locator("#ownUnit").inputValue()],["2","d"]);
   await p.locator("#posted").selectOption("");assert.equal(await p.locator("#ownN").isVisible(),false);
+  // The count speaks of the jobs you see, not of the whole list.
+  await until(1);assert.match(await p.locator("#count").innerText(),/^0 selected\. 1 jobs shown: 0 have a resume, 1 don't yet\. List from /);
+  await p.locator("#find").fill("nothing like it");await until(0);assert.match(await p.locator("#count").innerText(),/^0 selected\. 0 of 1 jobs shown: 0 have a resume, 0 don/);
+  await p.locator("#find").fill("");await until(1);
+  // A page left open reads the list again when you come back, but not at once, not while you type a description, and not when hidden.
+  const reads=()=>p.evaluate(()=>window.reads), back=async()=>{await p.evaluate(()=>window.dispatchEvent(new Event("focus")));await p.waitForTimeout(150);};
+  await p.evaluate(()=>{window.reads=0;const f=window.fetch;window.fetch=(u,o)=>{if(String(u).includes("queue?"))window.reads++;return f(u,o);};window.late=0;const now=Date.now;Date.now=()=>now()+window.late;});
+  await back();assert.equal(await reads(),0);
+  await p.evaluate(()=>{window.late=6*6e4;const t=document.createElement("textarea");t.id="typing";document.body.append(t);t.focus();});
+  await back();assert.equal(await reads(),0);
+  await p.evaluate(()=>{document.querySelector("#typing").remove();Object.defineProperty(document,"hidden",{value:true,configurable:true});});
+  await back();assert.equal(await reads(),0);
+  await p.evaluate(()=>{delete document.hidden;});
+  await p.locator("#list input[type=checkbox]").check();
+  await back();assert.equal(await reads(),1);assert.equal(await p.locator("#list input[type=checkbox]").isChecked(),true); // what you ticked stays ticked
+  await back();assert.equal(await reads(),1);
+  await p.locator("#none").click();
   await p.evaluate(()=>window.fail=true);
   await p.locator("#refresh").click();
   await p.getByText(/Refresh successfully/).waitFor();
