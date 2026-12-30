@@ -37,7 +37,7 @@ test("a form gets the names of your resumes, never all the files", () => {
   return new Function("chrome", `return (${make})()`)(chrome).then((d) => { assert.deepEqual(d.resumes, [{ name: "a.pdf", doc: 3 }]); assert.deepEqual(d.profile, { a: 1 }); assert.match(src, /"details" \? noFiles/); });
 });
 test("a kept job list is tied to one Job Radar account and goes when you disconnect", () => {
-  assert.match(read("queue.js"), /list\.who !== \(await whose\(\)\)/); assert.match(read("profile.js"), /remove\(\["radar", "list"\]\)/);
+  assert.match(read("queue.js"), /list\.who !== \(await whose\(\)\)/); assert.match(read("profile.js"), /switchAccount\("offline", \{\}\)/);
 });
 test("the extension never closes a tab or window: only you do", () => {
   for (const f of ["background.js", "fill.js", "guide.js", "profile.js", "queue.js", ...fs.readdirSync(new URL("lib/", root)).map((x) => "lib/" + x)]) assert.ok(!/tabs\??\.(remove|discard)\(|windows\??\.remove\(|window\.close\(/.test(read(f)), f);

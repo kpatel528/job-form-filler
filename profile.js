@@ -1,6 +1,6 @@
 import { readResume } from "./lib/readfile.js";
 import { parseResume } from "./lib/resume.js";
-import { api, cleanUrl, radar } from "./lib/radar.js";
+import { api, cleanUrl, radar, MAC, connectionKey } from "./lib/radar.js";
 
 const $ = (s) => document.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -14,13 +14,16 @@ const FIELDS = {
   school: [["student", "Currently a student?", "yn"], ["yearOfStudy", "Year of study", "year"], ["returning", "Going back to school after an internship?", "yn"], ["coop", "In an official co-op program?", "yn"], ["coopTerms", "Co-op or internship terms finished so far, as a number", "count"], ["gpaPercent", "Your average as a percentage, for forms that ask for %"], ["maxMonths", "Longest internship you can do, in months"], ["season", "Internship term you want, such as Summer 2027"], ["gradExact", "Exact graduation date (YYYY-MM-DD), for forms that need a day", "day"], ["schoolCountry", "Country your school is in"], ["faculty", "Your faculty, such as Science or Engineering"], ["termLengths", "Co-op lengths you're eligible for, in months, such as 4, 8"], ["termPreferred", "Co-op length you'd prefer, in months"], ["finalTerm", "Is this your final co-op or work term?", "yn"], ["gradRequired", "Do you need the work term to graduate?", "yn"], ["rankMatch", "Does your school use a rank and match process?", "yn"], ["advisorName", "Co-op advisor's name"], ["advisorEmail", "Co-op advisor's email", "email"]],
   arrange: [["relocate", "Willing to relocate?", "yn"], ["prefLocations", "Cities you'd most like to work in, in order"], ["onsite", "Able to work in the office or hybrid?", "yn"], ["commute", "Live within commuting distance, or will move there?", "yn"], ["fullTime", "Able to work full-time hours?", "yn"], ["weekends", "Available evenings and weekends?", "yn"], ["travel", "Willing to travel for work?", "yn"], ["driver", "Have a valid driver's licence and a way to drive?", "yn"]],
   legal: [["backgroundCheck", "Willing to have a background check?", "yn"], ["nonCompete", "Bound by a non-compete or similar agreement?", "yn"], ["relatives", "Relatives or close friends at the companies you apply to?", "yn"], ["government", "Work, or ever worked, for a government?", "yn"], ["official", "Are you or a close family member a government official or politically exposed person?", "yn"], ["officialReferral", "Referred by, or connected to, a government official for this job?", "yn"], ["accountingFirm", "Ever worked for a public accounting firm?", "yn"], ["designation", "Do you have a professional designation, such as CPA?", "yn"], ["auditor", "Have you or close family ever worked for PwC?", "yn"], ["registered", "Registered or licensed with a financial regulator?", "yn"]],
-  personal: [["pronouns", "Pronouns"], ["gender", "Gender"], ["race", "Race or ethnicity"], ["hispanic", "Hispanic or Latino"], ["orientation", "Sexual orientation"], ["veteran", "Veteran status"], ["disability", "Disability"]],
+  personal: [["pronouns", "Pronouns"], ["gender", "Gender"], ["race", "Race or ethnicity"], ["hispanic", "Hispanic or Latino"], ["indigenous", "Indigenous identity"], ["orientation", "Sexual orientation"], ["veteran", "Veteran status"], ["disability", "Disability"]],
   status: [["workStatus", "Your work status in words, for forms that ask which permit you hold"]],
 };
 let data = { profile: {}, resumes: [], saved: [] };
 
 let timer;
 function toast(t) { $("#toast").textContent = t; $("#toast").classList.add("on"); clearTimeout(timer); timer = setTimeout(() => $("#toast").classList.remove("on"), 1800); }
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.activeScope) location.reload();
+});
 async function save() {
   try { await chrome.storage.local.set(data); toast("Saved"); } catch (e) { toast("Couldn't save: " + e.message); }
 }
@@ -33,7 +36,7 @@ function control([key, label, type], obj) {
   else if (type === "area") el = h("textarea", { value: obj[key] || "" });
   else el = h("input", { type: ["email", "tel", "url"].includes(type) ? type : "text", value: obj[key] || "", placeholder: type === "ym" ? YM : "" });
   if (["hear", "level", "year", "zone", "lang"].includes(type)) el.setAttribute("list", type + "-list");
-  if (key === "hear") el.placeholder = "Company career website";
+  if (key === "hear") el.placeholder = "Leave blank to use a known posting source";
   if (key === "fieldAlso") el.placeholder = /software engineering/i.test(obj.field || "") ? "Computer Engineering, Computer Science" : "";
   if (type === "count" || key === "maxMonths") el.inputMode = "numeric";
   el.onchange = () => {
@@ -52,8 +55,8 @@ function draw() {
   $("#agree").checked = !!p.agree; $("#cookies").checked = p.cookies !== false;
   p.basics ??= {}; p.education ??= []; p.experience ??= []; p.answers ??= {}; p.answers.work ??= {};
   $("#basics").replaceChildren(...FIELDS.basics.map((f) => control(f, p.basics)));
-  const asked = ["common", "school", "arrange", "legal", "personal", "status"].flatMap((k) => FIELDS[k].map(([x]) => x)).filter((x) => x !== "hear"), left = asked.filter((x) => !p.answers[x]).length;
-  const empty = (k) => FIELDS[k].filter(([x]) => x !== "hear" && !p.answers[x]).length;
+  const asked = ["common", "school", "arrange", "legal", "personal", "status"].flatMap((k) => FIELDS[k].map(([x]) => x)), left = asked.filter((x) => !p.answers[x]).length;
+  const empty = (k) => FIELDS[k].filter(([x]) => !p.answers[x]).length;
   $("#pbar").max = asked.length; $("#pbar").value = asked.length - left;
   // The menu says how many questions are still open in each section.
   const open = { "s-q-common": empty("common"), "s-q-school": empty("school"), "s-q-arrange": empty("arrange"), "s-q-legal": empty("legal"), "s-q-personal": empty("personal"),
@@ -67,7 +70,7 @@ function draw() {
   } })));
   const only = $("#only").checked;
   for (const k of ["common", "school", "arrange", "legal", "personal"]) {
-    if (only) [...$("#" + k).children].forEach((el, i) => { el.hidden = !!p.answers[FIELDS[k][i][0]] || FIELDS[k][i][0] === "hear"; });
+    if (only) [...$("#" + k).children].forEach((el, i) => { el.hidden = !!p.answers[FIELDS[k][i][0]]; });
     $("#s-q-" + k).hidden = only && !empty(k);
   }
   $("#personal").querySelectorAll("input").forEach((e) => e.setAttribute("list", "decline"));
@@ -115,7 +118,7 @@ $("#file").onchange = async (e) => {
   e.target.value = "";
 };
 document.querySelectorAll("[data-add]").forEach((b) => (b.onclick = () => { data.profile[b.dataset.add].push(b.dataset.add === "experience" ? { isJob: true } : {}); draw(); }));
-$("#wipe").onclick = async () => { if (!confirm("Delete your details, resumes and remembered answers? This can't be undone.")) return; await chrome.storage.local.clear(); data = { profile: {}, resumes: [], saved: [] }; draw(); connection(); signin(); toast("Deleted"); };
+$("#wipe").onclick = async () => { if (!confirm("Delete your details, resumes and remembered answers? This can't be undone.")) return; await chrome.storage.session.clear(); await chrome.storage.local.clear(); data = { profile: {}, resumes: [], saved: [] }; draw(); connection(); signin(); toast("Deleted"); };
 
 // Answers remembered on a form in another tab show up here, and aren't overwritten by this page.
 chrome.storage.onChanged.addListener((c) => { if (c.saved?.newValue && JSON.stringify(c.saved.newValue) !== JSON.stringify(data.saved)) { data.saved = c.saved.newValue; draw(); }
@@ -141,42 +144,82 @@ async function built() {
       try { const u = URL.createObjectURL(new Blob([await api(`resume/${r.id}`, null, { raw: true })], { type: "application/pdf" })); await chrome.tabs.create({ url: u }); setTimeout(() => URL.revokeObjectURL(u), 6e4); } catch (e) { toast(e.message); }
     } })))));
 }
+async function accountScope(url, key, scope) {
+  if (!scope) {
+    const digest = async (text) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, "0")).join("");
+    scope = await digest("scope:" + await digest(key));
+  }
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url + "|" + scope));
+  return [...new Uint8Array(hash)].join("-");
+}
+async function switchAccount(scope, radarConfig) {
+  const defaults = { profile: {}, resumes: [], saved: [], history: [], list: null, pending: {}, lastSync: null };
+  const old = await radar(), { activeScope } = await chrome.storage.local.get("activeScope");
+  const prior = activeScope || (old.key && await accountScope(old.url, old.key));
+  const patch = { activeScope: scope, radar: radarConfig };
+  if (prior && prior !== scope) {
+    const saved = await chrome.storage.local.get(Object.keys(defaults));
+    saved.resumes = (saved.resumes || []).filter(r => !r.job);
+    delete saved.list;
+    patch["vault:" + prior] = saved;
+    Object.assign(patch, defaults, (await chrome.storage.local.get("vault:" + scope))["vault:" + scope]);
+    await chrome.storage.session.remove(["login", "checkpoint"]);
+  }
+  await chrome.storage.local.set(patch);
+  await chrome.storage.local.remove("vault:" + scope);
+}
+$("#mac-pair").onclick = async () => {
+  try {
+    const key = $("#mac-key").value.trim();
+    if (!key) throw new Error("Paste the Mac key first.");
+    if (!(await chrome.permissions.request({ origins: ["http://127.0.0.1/*"] }))) throw new Error("Local permission is required.");
+    const r = await radar();
+    if (!r.url?.startsWith("https://")) throw new Error("Connect the website first.");
+    const site = await api("me"), local = await api("me", null, { conn: { url: MAC, key } });
+    if (!local.writer || !site.pair || site.pair !== local.pair) throw new Error("Pairing failed. Both apps must use the same updated Job Radar account.");
+    await chrome.storage.local.set({ radar: { ...r, mac: key } });
+    $("#mac-key").value = ""; await connection();
+  } catch (e) { $("#r-status").textContent = e.message; }
+};
+$("#mac-off").onclick = async () => { await chrome.storage.local.set({ radar: { ...await radar(), mac: null } }); await connection(); };
 async function connection() {
   const r = await radar();
   built();
   $("#r-url").value = r.url || ""; $("#r-key").value = ""; $("#r-key").placeholder = r.key ? "Saved. Paste a new key to replace it." : "jrx_…";
-  $("#r-status").textContent = r.key ? `Connected.${r.times?.length ? ` Job sheets sync at ${r.times.join(" and ")} while the browser is open.` : ""}` : "Not connected.";
+  $("#r-status").textContent = r.key ? `Connected.${r.mac ? " Mac paired." : ""}${r.times?.length ? ` Job sheets sync at ${r.times.join(" and ")} while the browser is open.` : ""}` : "Not connected.";
   $("#r-off").hidden = !r.key;
 }
 $("#r-save").onclick = async () => {
   try {
-    const url = cleanUrl($("#r-url").value.trim()), key = $("#r-key").value.trim() || (await radar()).key;
+    const url = cleanUrl($("#r-url").value.trim()), key = connectionKey(await radar(), url, $("#r-key").value.trim());
     if (!key) throw new Error("Paste the key from Job Radar first.");
     if (!(await chrome.permissions.request({ origins: [url + "/*"] }))) throw new Error("The browser needs your permission to reach that address.");
     $("#r-status").textContent = "Checking…";
     const me = await api("me", null, { conn: { url, key } });
-    await chrome.storage.local.set({ radar: { url, key, times: me.sheet_times } });
+    const old = await radar();
+    await switchAccount(await accountScope(url, key, me.scope), { url, key, times: me.sheet_times, mac: old.url === url && old.key === key ? old.mac : null });
+    location.reload();
     await connection();
   } catch (e) { $("#r-status").textContent = e.message; }
 };
-$("#r-off").onclick = async () => { await chrome.storage.local.remove(["radar", "list"]); connection(); };
+$("#r-off").onclick = async () => { await switchAccount("offline", {}); location.reload(); };
 $("#r-queue").onclick = () => chrome.runtime.sendMessage("open-queue");
 
 // ---------- job site sign-in ----------
 async function signin(note = "") {
-  const { login: l } = await chrome.storage.local.get("login");
+  const { login: l } = await chrome.storage.session.get("login");
   $("#l-email").value = l?.email || ""; $("#l-pass").value = ""; $("#l-pass").placeholder = l?.password ? "Saved. Type a new one to replace it." : "";
   $("#l-off").hidden = !l;
-  $("#l-status").textContent = note || (l?.password ? "Saved in this browser." : "Not saved. Sign-in pages are left to you.");
+  $("#l-status").textContent = note || (l?.password ? "Saved until you close the browser." : "Not saved. Sign-in pages are left to you.");
 }
 $("#l-save").onclick = async () => {
-  const email = $("#l-email").value.trim(), password = $("#l-pass").value || (await chrome.storage.local.get("login")).login?.password;
+  const email = $("#l-email").value.trim(), password = $("#l-pass").value || (await chrome.storage.session.get("login")).login?.password;
   if (!/^\S+@\S+\.\S+$/.test(email)) return signin("Type the email you use on job sites.");
   if (!password) { await signin("Type the password too."); $("#l-email").value = email; return; }
-  await chrome.storage.local.set({ login: { email, password } });
+  await chrome.storage.session.set({ login: { email, password } });
   signin();
 };
-$("#l-off").onclick = async () => { await chrome.storage.local.remove("login"); signin(); };
+$("#l-off").onclick = async () => { await chrome.storage.session.remove("login"); signin(); };
 signin();
 connection();
 Object.assign(data, await chrome.storage.local.get(["profile", "resumes", "saved"]));

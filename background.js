@@ -1,6 +1,6 @@
 // A click on the toolbar icon fills the current page. The only thing that runs by itself is the job sheet sync.
-import { api, radar, toBase64 } from "./lib/radar.js";
-import { canSignIn, isBanned } from "./lib/sites.js";
+import { api, radar, toBase64, writeApi } from "./lib/radar.js";
+import { canSignIn, countryOf, isBanned } from "./lib/sites.js";
 import { fromForm, fromUs, keepLayout, mergeAnswers } from "./lib/guard.js";
 const FILES = ["lib/match.js", "fill.js"];
 
@@ -8,6 +8,14 @@ const FILES = ["lib/match.js", "fill.js"];
 // works inside a job site asks for what it needs (see "details" below), so a site that broke into that code finds neither.
 const lock = () => chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 lock();
+async function migrateLogin() {
+  const { login } = await chrome.storage.local.get("login");
+  if (login) {
+    await chrome.storage.session.set({ login });
+    await chrome.storage.local.remove("login");
+  }
+}
+migrateLogin().catch(() => console.warn("Check sign-in storage in My details"));
 
 async function notice(tabId, text) {
   await chrome.action.setBadgeText({ tabId, text: "–" });
@@ -77,11 +85,16 @@ const oneFile = async ({ id, name }) => {
   return toBase64(await api(`resume/${id}`, null, { raw: true }));
 };
 // The papers a posting asks for next to the resume. Job Radar hands over the transcript only if you switched that on there.
-const papers = ({ id }, more = "", body = null, opt) => { if (!Number.isInteger(id)) throw new Error("That resume isn't from Job Radar."); return api(`papers/${id}${more}`, body, opt); };
+const papers = ({ id }, more = "", body = null, opt) => { if (!Number.isInteger(id)) throw new Error("That resume isn't from Job Radar."); return (more === "/cover-letter" ? writeApi : api)(`papers/${id}${more}`, body, opt); };
 const onePaper = async (m) => toBase64(await papers(m, `/file?parts=${String(m.parts).replace(/[^a-z,]/g, "")}`, null, { raw: true }));
+// Each built resume with where its job is, from the job list this browser last loaded, for questions such as "the country this job is in".
+const builtFor = async (resumes) => {
+  const { list } = await chrome.storage.local.get("list"), at = new Map((list?.jobs || []).map((j) => [j.id, j]));
+  return resumes.map((r) => { const j = at.get(r.job_id); return j ? { ...r, about: { country: countryOf(j.locations), places: j.locations, source: j.source } } : r; });
+};
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   if (!fromForm(from, chrome.runtime.id) || isBanned(from.url)) return;
-  const work = m?.type === "details" ? noFiles : m?.type === "layout" ? () => layout(m.value) : m?.type === "remember" ? () => remember(m.answers) : m?.type === "resumes" ? async () => ((await radar()).key ? (await api("resumes")).resumes : []) : m?.type === "resume" ? () => oneFile(m)
+  const work = m?.type === "details" ? noFiles : m?.type === "layout" ? () => layout(m.value) : m?.type === "remember" ? () => remember(m.answers) : m?.type === "resumes" ? async () => ((await radar()).key ? builtFor((await api("resumes")).resumes) : []) : m?.type === "resume" ? () => oneFile(m)
     : m?.type === "papers" ? async () => papers(m) : m?.type === "letter" ? async () => papers(m, "/cover-letter", {}) : m?.type === "paper" ? () => onePaper(m) : null;
   if (!work) return;
   work().then((value) => reply(m.type === "details" ? value : { value }), (e) => reply(m.type === "details" ? null : { error: e.message }));
@@ -91,7 +104,10 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
 // ---------- filling one page ----------
 // On a sign-in or sign-up page the icon puts your saved email and password in. You press the button.
 async function signInPage(tabId) {
-  const { login, profile } = await chrome.storage.local.get(["login", "profile"]), target = { tabId };
+  const { login } = await chrome.storage.session.get("login"), { profile } = await chrome.storage.local.get("profile");
+  const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+  if (!frame?.documentId || !canSignIn(frame.url)) return false;
+  const target = { tabId, documentIds: [frame.documentId] };
   await chrome.scripting.executeScript({ target, files: ["lib/signin.js"] });
   const [{ result: mode }] = await chrome.scripting.executeScript({ target, func: () => globalThis.__jrSignIn.mode() });
   if (!mode) return false;
@@ -102,23 +118,27 @@ async function signInPage(tabId) {
   return true;
 }
 async function fillTab(tab) {
+  if (!tab.url?.startsWith("https://")) return notice(tab.id, "Open a secure HTTPS application page first.");
   const { profile } = await chrome.storage.local.get("profile");
   if (!profile?.basics?.firstName) return chrome.runtime.openOptionsPage();
   if (isBanned(tab.url || "")) return notice(tab.id, "Turned off on this site, whose rules forbid automation");
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: FILES });
+    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+    if (!frame?.documentId || frame.url !== tab.url) return notice(tab.id, "Page changed. Try again.");
+    const target = { tabId: tab.id, documentIds: [frame.documentId] };
+    await chrome.scripting.executeScript({ target, files: FILES });
     if (profile.cookies !== false) {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["lib/page.js"] });
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.__jrPage?.noCookies() });
     }
     if (canSignIn(tab.url) && (await signInPage(tab.id))) return;
-    const run = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: async () => { try { return await globalThis.__jobFormFiller.run(); } catch (e) { globalThis.__jobFormFiller.showError(e.message); return { fields: 1 }; } } });
+    const run = await Promise.race([chrome.scripting.executeScript({ target, func: async () => { try { return await globalThis.__jobFormFiller.run(); } catch (e) { globalThis.__jobFormFiller.showError(e.message); return { fields: 1 }; } } }), new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out. Review the page before retrying.")), 180000))]);
     if (!run.some((r) => r.result?.fields || r.result?.review)) {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.__jobFormFiller.showEmpty() });
     }
   } catch (e) {
     console.warn("Could not run on this page:", e.message);
-    await notice(tab.id, "This page can't be filled");
+    await notice(tab.id, /permission|access/i.test(e.message) ? "Grant access to this employer page first." : /Timed out/.test(e.message) ? e.message : "Reload this application page and try again.");
   }
 }
 chrome.action.onClicked.addListener(fillTab);

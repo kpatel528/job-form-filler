@@ -16,6 +16,15 @@ jobs:
         run: for f in *.js lib/*.js; do node --check "$f"; done
       - name: Unit tests
         run: node --test tests/*.mjs
+      - name: Synthetic queue and employer forms
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          "$NODE_PATH/.bin/playwright" install --with-deps chromium --only-shell
+          node tests/browser_queue.cjs
+          node tests/browser_forms.cjs
+          node tests/browser_sections.cjs
+          node tests/browser_large.cjs
       - name: The bundled pdf.js is the published one
         run: |
           npm pack --silent pdfjs-dist@6.5.438

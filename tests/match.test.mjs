@@ -60,7 +60,7 @@ test("remembered answers need practically the same question", () => {
 test("where did you hear: any wording of the question, any wording of the company's site", () => {
   for (const l of ["Where did you get info about this job?", "How did you hear about this opportunity?", "How did you find out about this position?", "Where did you first hear about us?", "How did you first learn about Affirm as an employer?", "Source", "How did you become aware of this role?"]) assert.equal(key(l), "hear", l);
   assert.equal(key("Where did you get your degree?"), null);
-  const pick = (o, v) => o[M.choose(o, { value: v || M.answer({ key: "hear" }, P).value }, "hear")];
+  const pick = (o, v) => o[M.choose(o, { value: v || M.answer({ key: "hear" }, { answers: { hear: "Company career website" } }).value }, "hear")];
   assert.equal(pick(["LinkedIn", "Career website", "Referral"]), "Career website");
   assert.equal(pick(["Indeed", "Company Website (Airbnb Careers)", "Third-party website or search engine"]), "Company Website (Airbnb Careers)");
   assert.equal(pick(["Affirm blog", "Affirm’s Career Site", "Built In"]), "Affirm’s Career Site");
@@ -211,4 +211,22 @@ test("agreeing picks the one option that agrees", () => {
   assert.equal(pick(["No", "Yes"]), 1);
   assert.equal(pick(["I don't accept", "I accept"]), 1);
   assert.equal(pick(["Disagree", "Maybe"]), -1);
+});
+test("work-term questions: work rights with examples, full-time hours, and back to school", () => {
+  const Q = "Are you eligible to work in the country or countries in which this position is located?", ask = (l, a, country = "canada") => { const c = M.classify(l); return c && M.answer(c, { answers: a }, { label: l, country }); };
+  const work = { work: { canada: { authorized: "yes", sponsor: "no" }, usa: { authorized: "no", sponsor: "yes" } } };
+  const eg = `${Q} (i.e. I have a current Canadian, United States, or Australian work permit, I am a permanent resident, or I am a citizen)`;
+  assert.equal(ask(eg, work).yesno, true); assert.equal(ask(eg, work, "usa").yesno, false); assert.ok(ask(eg, work, null).why);
+  for (const l of [`${Q} (i.e. without sponsorship, as a permanent resident)`, `${Q} (i.e. never needing a permanent permit)`, "Are you a permanent resident authorized to work in Canada?"]) assert.equal(key(l), null, l);
+  assert.equal(key("This position requires full-time availability throughout the work term. Are you able to meet this requirement?"), "fullTime");
+  for (const l of ["This position requires full-time availability from May 2027. Are you able to meet this requirement?", "This position requires full-time availability. Are you not able to meet this requirement?", "This position requires travel. Are you able to meet this requirement?"]) assert.notEqual(key(l), "fullTime", l);
+  const back = "I am currently enrolled as a student in a post-secondary institution and will be returning to school after my work term";
+  assert.equal(ask(back, { student: "yes", returning: "yes" }).yesno, true); assert.equal(ask(back, { student: "yes", returning: "no" }).yesno, false); assert.ok(ask(back, { student: "yes" }).why);
+  assert.equal(key(back.replace("will be", "will not be")), null);
+});
+test("an Indigenous identity question uses only your own saved words", () => {
+  const l = "Please select the option below which best describes your self-identification as an Indigenous person";
+  assert.equal(key(l), "indigenous"); assert.ok(M.answer({ key: "indigenous" }, { answers: {} }).why);
+  assert.equal(M.answer({ key: "indigenous" }, { answers: { indigenous: "Prefer not to say" } }).value, "Prefer not to say");
+  for (const x of ["Do you have experience working with Indigenous communities?", "Are you comfortable supporting Indigenous clients?"]) assert.equal(key(x), null, x);
 });

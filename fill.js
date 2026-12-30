@@ -40,7 +40,9 @@ globalThis.__jobFormFiller ??= (() => {
     c.querySelectorAll("script,style,svg,select,option,textarea,button,[aria-hidden=true],[role=alert],[role=log],[role=listbox],[class*=error],[class*=dropdown-],[class*=visually-hidden]").forEach((x) => x.remove());
     return c.textContent.replace(/[\s\u00a0]+/g, " ").trim();
   };
-  const byIds = (el, attr) => (el.getAttribute(attr) || "").split(/\s+/).filter(Boolean).map((id) => text(el.getRootNode().getElementById?.(id))).filter(Boolean).join(" ");
+  const referencedLabels = (el) => (el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
+    .map((id) => el.getRootNode().getElementById?.(id)).filter(Boolean);
+  const byIds = (el) => referencedLabels(el).map(text).filter(Boolean).join(" ");
   const typeOf = (el) => (typeof el.type === "string" ? el.type.toLowerCase() : ""); // a <form> holding a box named "type" returns that box
   const CONTROL = "input:not([type=hidden]),select,textarea,[role=combobox],button[aria-haspopup=listbox]";
 
@@ -58,7 +60,7 @@ globalThis.__jobFormFiller ??= (() => {
     }
     return "";
   }
-  const optionLabel = (el) => text(el.labels?.[0]) || text(el.closest("label")) || byIds(el, "aria-labelledby") || el.getAttribute("aria-label") || el.value || "";
+  const optionLabel = (el) => text(el.labels?.[0]) || text(el.closest("label")) || byIds(el) || el.getAttribute("aria-label") || el.value || "";
   const labelOf = (el) => {
     const raw = ownLabel(el), own = tidy(raw), star = /required/i.test(raw) && !/[*✱]/.test(own) ? " *" : "";
     if (own && !EMPTY.test(own)) return own;
@@ -81,10 +83,21 @@ globalThis.__jobFormFiller ??= (() => {
   // Workday's list buttons read out as "Question Select One Required".
   const tidy = (s) => s.replace(/(^|\s+)select one( required)?\s*$/i, (m) => (/required/i.test(m) ? " *" : "")).trim();
   const ownLabel = (el) => {
-    return [...(el.labels || [])].map(text).filter(Boolean).join(" ") || byIds(el, "aria-labelledby") || el.getAttribute("aria-label") || "";
+    return [...(el.labels || [])].map(text).filter(Boolean).join(" ") || byIds(el) || el.getAttribute("aria-label") || "";
   };
-  const needed = (els, label) => /[*✱]/.test(label) || els.some((e) => e.required || e.getAttribute("aria-required") === "true" || e.closest("[aria-required=true]") || [...(e.labels || [])].some((l) => /[*✱]/.test(l.textContent) || /required/i.test(l.className)))
-    || !!els[0].closest("[class*=field],[class*=Field],fieldset,li")?.querySelector("[class*=required]:not(input),abbr[title=required]");
+  // A site can hide its required asterisk from screen readers, so check the original label too.
+  const needed = (f) => /[*✱]/.test(f.label) || [f.group, ...f.els].some((el) => el && (
+    el.required || el.closest("[aria-required=true]") ||
+    [...(el.labels || []), ...referencedLabels(el)].some((label) => /[*✱]/.test(label.textContent) || /required/i.test(label.className))))
+    || !!f.el.closest("[class*=field i],fieldset,li")?.querySelector("[class*=required i]:not(input),abbr[title=required i]") || starBeside(f);
+  // A bare star standing next to the name, in a box that holds only this one question.
+  const starBeside = (f) => {
+    for (let box = f.el.parentElement, i = 0; box && i < 8; box = box.parentElement, i++) {
+      if ([...box.querySelectorAll(CONTROL)].some((x) => x.tabIndex !== -1 && !f.els.includes(x))) return false;
+      if ([...box.querySelectorAll("span,abbr,em,i,b,strong,sup")].some((x) => !x.children.length && /^[*✱]$/.test(x.textContent.trim()))) return true;
+    }
+    return false;
+  };
 
   // ---------- Workday's own controls ----------
   // A search box that opens a list, sometimes with lists inside it. What was chosen is shown as a tag beside the box, never in it.
@@ -114,7 +127,7 @@ globalThis.__jobFormFiller ??= (() => {
     const out = [], done = new Set();
     // One odd element must never stop the rest of the form.
     for (const el of walk(document)) try { consider(el, out, done); } catch (e) { console.warn("Job Form Filler: skipped an element", e); }
-    for (const f of out) f.required = needed(f.els, f.label);
+    for (const f of out) f.required = needed(f);
     return out;
   }
   // Some upload boxes are only named on their button: "Upload resume".
@@ -148,10 +161,12 @@ globalThis.__jobFormFiller ??= (() => {
       let btns = [...el.querySelectorAll("button[aria-pressed],button[data-option],button[role=radio]")];
       // Circles drawn by the site, with no real radio box behind them. Their words may stand beside them.
       if (!btns.length && !el.querySelector("input[type=radio]")) btns = [...el.querySelectorAll("[role=radio]")];
+      btns = btns.filter((b) => b.parentElement.closest("[role=group],[role=radiogroup]") === el); // a section can be a group too, with whole questions inside it
       if (btns.length >= 2 && (visible(btns[0]) || visible(btns[0].parentElement))) {
-        el.querySelectorAll("input,button").forEach((x) => done.add(x));
-        const opts = btns.map((b) => b.textContent.trim() || byIds(b, "aria-labelledby") || b.getAttribute("aria-label") || (b.parentElement !== el ? text(b.parentElement) : text(b.nextElementSibling)));
-        out.push({ kind: "buttons", el, els: btns, opts, label: byIds(el, "aria-labelledby") || nearbyText([el], opts) });
+        // Only what belongs to these buttons: another question's list or text box in the same group is still to be read.
+        el.querySelectorAll("input,button").forEach((x) => { if (btns.includes(x) || ["radio", "checkbox"].includes(typeOf(x)) || !visible(x)) done.add(x); });
+        const opts = btns.map((b) => b.textContent.trim() || byIds(b) || b.getAttribute("aria-label") || (b.parentElement !== el ? text(b.parentElement) : text(b.nextElementSibling)));
+        out.push({ kind: "buttons", el, els: btns, group: el, opts, label: byIds(el) || nearbyText([el], opts) });
       }
       return;
     }
@@ -164,13 +179,14 @@ globalThis.__jobFormFiller ??= (() => {
       els.forEach((x) => done.add(x));
       const opts = els.map(optionLabel), group = el.closest("[role=radiogroup],[role=group],fieldset");
       const single = els.length === 1 && type === "checkbox";
-      const legend = group && els.every((x) => group.contains(x)) ? byIds(group, "aria-labelledby") || text(group.querySelector("legend")) : "";
-      out.push({ kind: single ? "tick" : type, el, els, opts, label: single ? optionLabel(el) || nearbyText([el]) : legend || nearbyText(els, opts) });
+      const sharedGroup = group && els.every((x) => group.contains(x)) ? group : null;
+      const legend = sharedGroup ? byIds(sharedGroup) || text(sharedGroup.querySelector("legend")) : "";
+      out.push({ kind: single ? "tick" : type, el, els, group: sharedGroup, opts, label: single ? optionLabel(el) || nearbyText([el]) : legend || nearbyText(els, opts) });
       return;
     }
     // SuccessFactors draws its upload boxes itself: the real one only appears in a pop-up, after a press on the plus.
     if (el.matches(".attachmentField") && visible(el) && !el.querySelector("input[type=file]")) { out.push({ kind: "file", slot: true, el, els: [el], label: text(el.querySelector("label")) || nearbyText([el]) }); return; }
-    if (type === "file") { out.push({ kind: "file", el, els: [el], label: [nearbyText([el]), fileButton(el), byIds(el.closest("[role=group]") || el, "aria-labelledby"), text(el.labels?.[0]), el.name, el.id].join(" ") }); return; }
+    if (type === "file") { out.push({ kind: "file", el, els: [el], label: [nearbyText([el]), fileButton(el), byIds(el.closest("[role=group]") || el), text(el.labels?.[0]), el.name, el.id].join(" ") }); return; }
     const combo = el.getAttribute("role") === "combobox" || (tag === "BUTTON" && el.getAttribute("aria-haspopup") === "listbox");
     const plain = tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" && !["hidden", "submit", "button", "image", "reset", "range", "color", "search"].includes(type)) || (tag === "INPUT" && combo);
     if ((!combo && !plain) || !visible(el) || el.getAttribute("aria-hidden") === "true" || (el.tabIndex === -1 && !combo) || /captcha/i.test(`${el.name} ${el.id}`)) return;
@@ -180,19 +196,20 @@ globalThis.__jobFormFiller ??= (() => {
 
   // ---------- current value ----------
   const comboBox = (el) => el.closest("[class*=select__control],[class*=control]") || el.parentElement;
+  const noSelection = (label) => /^(no selection|aucune s[ée]lection)\W*$/i.test(label.trim());
   function current(f) {
     const { el, els, kind } = f;
     if (kind === "text") return el.value.trim();
     if (kind === "prompt") return pills(el).join("; ");
     if (kind === "date") return els.every((x) => x.value.trim()) ? els.map((x) => x.value.trim()).join("/") : "";
-    if (kind === "select") { const o = el.selectedOptions[0]; return !o || !o.value || /^(select|choose|please|--|-)|^$/i.test(o.text.trim()) ? "" : o.text.trim(); }
+    if (kind === "select") { const o = el.selectedOptions[0]; return !o || !o.value || noSelection(o.text) || /^(select|choose|please|--|-)|^$/i.test(o.text.trim()) ? "" : o.text.trim(); }
     if (kind === "radio" || kind === "checkbox") return els.flatMap((x, i) => (x.checked ? [f.opts[i]] : [])).join("; ");
     if (kind === "tick") return el.checked ? "yes" : "";
     if (kind === "buttons") return els.flatMap((x, i) => (x.getAttribute("aria-pressed") === "true" || x.getAttribute("aria-checked") === "true" || /_active|selected/.test(x.className) ? [f.opts[i]] : [])).join("; ");
     if (kind === "combo") {
-      if (el.tagName === "BUTTON") { const t = el.textContent.trim(); return /^(select( one)?|choose.*|please select.*)?$/i.test(t) ? "" : t; }
+      if (el.tagName === "BUTTON") { const t = el.textContent.trim(); return noSelection(t) || /^(select( one)?|choose.*|please select.*)?$/i.test(t) ? "" : t; }
       const t = (comboBox(el)?.querySelector("[class*=single-value],[class*=singleValue],[class*=multi-value__label]")?.textContent || el.value || "").trim();
-      return /^(no selection|aucune s[ée]lection|select( one| an option)?|please select|choose( one| an option)?)\W*$/i.test(t) ? "" : t;
+      return noSelection(t) || /^(select( one| an option)?|please select|choose( one| an option)?)\W*$/i.test(t) ? "" : t;
     }
     return "";
   }
@@ -226,6 +243,7 @@ globalThis.__jobFormFiller ??= (() => {
   async function fillCombo(f, ans, k) {
     const { el } = f;
     const pick = async (opts) => {
+      opts = opts.filter((o) => !noSelection(o.textContent));
       const i = M.choose(opts.map((o) => o.textContent.trim()), ans, k);
       if (i < 0) return false;
       const chosen = opts[i].textContent.trim();
@@ -412,8 +430,24 @@ globalThis.__jobFormFiller ??= (() => {
 
   // Work Experience and Education start out empty on Workday, with an Add button for each entry.
   const opened = new WeakSet();
+  // SuccessFactors: an empty Work Experience or Education section with its own "Add". Pressed only while the section is empty, once for each
+  // job or school of yours, and never one that is a link to another page.
+  async function addRows() {
+    for (const [part, want, keys] of [["job", (profile.experience || []).filter((e) => e.isJob).length, ["jobTitle", "company"]], ["edu", (profile.education || []).length, ["school", "degree"]]]) {
+      const box = () => [...document.querySelectorAll(".rcmFormSection")].find((x) => { const t = x.querySelector(":scope > .rcmFormSectionTopBar"); return t && partNamed(text(t)) === part; });
+      const add = () => [...(box()?.querySelectorAll("a,button,[role=button]") || [])].find((x) => visible(x) && /^[^\p{L}]*add( another| row| item)?[^\p{L}]*$/iu.test(x.textContent) && !(x.tagName === "A" && /^https?:/i.test(x.getAttribute("href") || "")));
+      const rows = () => { const s = box(), n = {}; if (s) for (const f of scan()) if (s.contains(f.el) || s.contains(f.el.getRootNode().host || null)) { const k = M.classify(f.label, { id: f.el.id, name: f.el.name })?.key; if (keys.includes(k)) n[k] = (n[k] || 0) + 1; } return Math.max(0, ...Object.values(n)); };
+      if (!want || !add() || opened.has(box()) || rows()) continue;
+      opened.add(box());
+      for (let n = 0; n < Math.min(want, 5) && add(); n = rows()) {
+        press(add());
+        if (!(await until(() => rows() > n, 4000))) break;
+        await quiet(100, 400);
+      }
+    }
+  }
   async function addEntries() {
-    if (!document.querySelector("[data-automation-id]")) return;
+    if (!document.querySelector("[data-automation-id]")) return addRows();
     for (const [part, title, want, probe] of [["job", /^(work |professional )?experience$|^employment( history)?$/i, (profile.experience || []).filter((e) => e.isJob).length, "jobTitle"], ["edu", /^education$/i, (profile.education || []).length, "school"]]) {
       const find = () => {
         for (const b of document.querySelectorAll("button")) {
@@ -491,10 +525,10 @@ globalThis.__jobFormFiller ??= (() => {
       return true;
     }
     if (kind === "select") {
-      const i = M.choose([...el.options].map((o) => o.text), ans, k);
+      const options = [...el.options].filter((o) => !noSelection(o.text));
+      const i = M.choose(options.map((o) => o.text), ans, k);
       if (i < 0) return "No option clearly matches your answer";
-      el.value = el.options[i].value;
-      if (el.selectedIndex !== i) el.selectedIndex = i;
+      el.selectedIndex = options[i].index;
       fire(el, "input", "change");
       return true;
     }
@@ -534,6 +568,11 @@ globalThis.__jobFormFiller ??= (() => {
   }
   const agreed = () => fields.filter((f) => f.state === "filled" && f.el.isConnected && (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")));
 
+  // Preserve edits made while a slow upload or a second pass is in progress.
+  const edited = new WeakSet();
+  for (const event of ["input", "change"]) document.addEventListener(event, e => {
+    if (e.isTrusted) edited.add(e.target);
+  }, true);
   // ---------- the run ----------
   async function run(opts) {
     watchPage();
@@ -599,14 +638,15 @@ globalThis.__jobFormFiller ??= (() => {
   // Parts of a form that are about something other than you and where you live. "Country" there is not your address.
   const PLACE = ["country", "province", "city", "location", "postal", "street"], WHAT = [...PLACE, "school", "degree", "field", "company", "jobTitle", "start", "end", "startYear", "startMonth", "endYear", "endMonth"];
   const ASIDE = /certificat|licen[cs]es?\b|designation|\bmobility\b|^languages?\b|language skills|\breferences?\b|\breferees?\b|awards?\b|publications?\b|emergency|volunteer/i;
+  const partNamed = (name) => /^\W*(formal )?education|academic (background|history)/i.test(name) ? "edu" : /(work|employment|professional) (experience|history)|^\W*(experience\b|previous employment)/i.test(name) ? "job" : null;
   function sectionOf(el) {
     for (let x = el, i = 0; x && i < 24; x = x.parentElement || x.getRootNode().host, i++) {
       if (!x.matches(".rcmFormSection,fieldset,section,[role=group],[role=region]")) continue;
-      const lead = x.querySelector(":scope > .rcmFormSectionTopBar,:scope > legend,:scope > h2,:scope > h3,:scope > h4,:scope > header,:scope > [class*=section-title],:scope > [class*=sectionTitle]"), name = byIds(x, "aria-labelledby") || text(lead);
+      const lead = x.querySelector(":scope > .rcmFormSectionTopBar,:scope > legend,:scope > h2,:scope > h3,:scope > h4,:scope > header,:scope > [class*=section-title],:scope > [class*=sectionTitle]"), name = byIds(x) || text(lead);
       if (!name || name.length > 60) continue;
       if (ASIDE.test(name)) return { aside: name };
-      if (/^education|academic (background|history)/i.test(name)) return { part: "edu" };
-      if (/(work|employment|professional) (experience|history)|^experience\b/i.test(name)) return { part: "job" };
+      const part = partNamed(name);
+      if (part) return { part };
     }
     return {};
   }
@@ -624,6 +664,7 @@ globalThis.__jobFormFiller ??= (() => {
   async function finish(usable, mine, attached, gave) {
     const count = {}, entries = {}, at = [scrollX, scrollY];
     let section = null;
+    const about = auto || (usable.some((f) => ["auth", "sponsor", "authNoSponsor"].includes(M.classify(f.label)?.key)) && (await jobHere())) || {};
     for (const f of usable) {
       const { el } = f;
       if (!el.isConnected) continue;
@@ -644,25 +685,25 @@ globalThis.__jobFormFiller ??= (() => {
       if (["prompt", "date"].includes(f.kind) ? !visible(fieldBox(el)) : ["text", "select", "combo"].includes(f.kind) && !visible(el)) { f.state = "gone"; continue; } // an earlier answer hid this one
       f.was = current(f);
       const more = f.key === "skills" && f.kind === "prompt" && f.was; // some skills are in: add the ones that aren't
-      if (f.was && !more) { f.state = mine.has(el) ? "filled" : "had"; continue; }
+      if (edited.has(el) || (f.was && !more)) { f.state = mine.has(el) ? "filled" : "had"; continue; }
       if (f.key === "secret") { f.state = "needs"; f.why = "Private, so always left for you"; continue; }
       if (mayAgree(f)) { f.key = "promise"; const r = await agreeTo(f); f.state = r === true ? "filled" : "needs"; f.why = r === true ? "" : r; continue; }
       if (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")) { f.state = f.required || f.key === "promise" ? "needs" : "optional"; f.why = "Yours to read and agree to"; continue; }
       if (hit?.key === "currentJob" && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
       if (elsewhere) { f.state = f.required ? "needs" : "optional"; f.why = elsewhere; continue; }
       const past = M.findSaved(f.label, saved);
-      const ans = past ? { value: past.a } : hit ? M.answer(hit, profile, { n, section, label: f.label, country: auto?.country, places: auto?.places, heading: f.key === "prefLocations" ? heading() : "", title: `${document.title} ${location.hostname} ${location.pathname}` }) : { why: "No saved answer for this question" };
+      const ans = past ? { value: past.a } : hit ? M.answer(hit, profile, { n, section, label: f.label, source: about.source, country: about.country, places: about.places, heading: f.key === "prefLocations" ? heading() : "", title: `${document.title} ${location.hostname} ${location.pathname}` }) : { why: "No saved answer for this question" };
       if (more && !ans.list) { f.state = "had"; continue; }
       if (ans.why) { f.state = f.required ? "needs" : "optional"; f.why = ans.why; continue; }
       let r;
       try { r = await fillOne(f, ans, past ? null : f.key); } catch (e) { r = "Couldn't fill this one"; console.warn("Job Form Filler:", f.label, e); }
       if (r === true || more) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; f.tried = !/^(No option clearly|Left for you|Needs an? |Your answer is longer)/.test(r); }
     }
-    document.activeElement?.blur?.();
+    if (!edited.has(document.activeElement)) document.activeElement?.blur?.();
     if (gave) await resumeRead(gave);
     await quiet(150, 400);
     // The site's own reading of the resume may have replaced an answer: put yours back.
-    for (const f of usable) if (gave && f.state === "filled" && f.want && f.el.isConnected && current(f) && !alike(f.el.value, f.want)) { type(f.el, f.want); await breath(); if (!alike(f.el.value, f.want)) f.note = "The site changed this from your answer, so please check it"; }
+    for (const f of usable) if (gave && !edited.has(f.el) && f.state === "filled" && f.want && f.el.isConnected && current(f) && !alike(f.el.value, f.want)) { type(f.el, f.want); await breath(); if (!alike(f.el.value, f.want)) f.note = "The site changed this from your answer, so please check it"; }
     // Some forms wipe an answer a moment later, so look again before calling it filled.
     for (const f of usable) if (f.state === "filled" && f.el.isConnected && !current(f)) { f.lost = true; f.state = f.required ? "needs" : "optional"; f.why = "The form cleared this, so please enter it yourself"; }
     scrollTo(...at);
@@ -675,7 +716,7 @@ globalThis.__jobFormFiller ??= (() => {
   const slotFile = (f) => { const a = f.slot && f.el.querySelector("[id$=_attachDownloadLabelLink]"); return a && visible(a) ? a.textContent.trim() : ""; }, holds = (f) => !!(f.el.files?.length || slotFile(f));
   const ownNames = () => [auto?.resume?.name, auto?.papers?.name].filter(Boolean);
   // A drawn box can show the resume from your last application there, so only this job's own file counts.
-  const holdsFile = () => scan().some((f) => isResumeField(f) && !f.slot && f.el.files?.length) || ownNames().some((n) => document.body.innerText.includes(n));
+  const holdsFile = () => scan().some((f) => isResumeField(f) && !f.slot && f.el.files?.length) || ownNames().some((n) => onPage(n));
   // A resume of yours for another job that the site kept from an earlier application, listed next to this one. It's named, never removed.
   const leftover = () => {
     const mine = [...ownNames(), auto?.papers?.letter?.name, ...(inside?.files || []).map((f) => f.name)], you = `${auto?.resume?.name.split("_")[0]}_`;
@@ -690,6 +731,7 @@ globalThis.__jobFormFiller ??= (() => {
     const waiting = fields.filter((f) => f.state === "needs" && f.el.isConnected && !(["secret", "promise"].includes(f.key) ? f.kind === "tick" && f.el.checked : current(f)));
     const files = fields.filter((f) => f.kind === "file" && f.required && f.el.isConnected && !holds(f) && !(isResumeField(f) && holdsFile()));
     return { fields: fields.length, filled: fields.filter((f) => f.state === "filled").length, needs: [...waiting, ...files].map(plain),
+      attachedDoc: inside?.x?.doc && inside.files.some((f) => f.parts.includes("resume") && onPage(f.name)) ? inside.x.doc : null,
       resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), leftover: leftover(), short, agreed: agreed().map(plain), page: pageName(), covered: document.hidden,
       // For the record of each form: the questions and why they were left, never an answer.
       left: [...fields.filter((f) => ["needs", "optional"].includes(f.state) && f.label && f.el.isConnected && !current(f)), ...files].map((f) => ({ q: plain(f), why: f.why || (f.kind === "file" ? "A file only you can add" : ""), must: f.state === "needs" || f.kind === "file" })).concat(fields.filter((f) => f.note).map((f) => ({ q: plain(f), why: f.note }))).slice(0, 40) };
@@ -722,8 +764,14 @@ globalThis.__jobFormFiller ??= (() => {
     if (r?.value) Object.assign(x, { papers: r.value, looked: true });
     return r?.value?.skills;
   }
+  // Where this job is, on a page you opened yourself: only when Job Radar built a resume for exactly this job and knows its country.
+  async function jobHere() {
+    if (!listed) await listBuilt().catch(() => {});
+    const jobs = M.forThisJob(resumes).map((r) => r.about).filter((x) => x?.country);
+    return new Set(jobs.map((x) => x.country)).size === 1 ? jobs[0] : null;
+  }
   function sortResumes() {
-    const kept = resumes.filter((x) => !built.some((y) => (x.doc && y.id === x.doc) || (x.job && String(y.job) === String(x.job)))), all = [...kept, ...built.map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, title: y.title, at: y.at, ref: y.ref, job: y.job_id, label: [y.company, y.title].filter(Boolean).join(", ") }))];
+    const kept = resumes.filter((x) => !built.some((y) => (x.doc && y.id === x.doc) || (x.job && String(y.job) === String(x.job)))), all = [...kept, ...built.map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, title: y.title, at: y.at, ref: y.ref, job: y.job_id, about: y.about, label: [y.company, y.title].filter(Boolean).join(", ") }))];
     const page = `${document.title} ${location.hostname} ${location.pathname} ${[...document.querySelectorAll("h1,h2")].slice(0, 4).map((e) => e.textContent).join(" ")}`;
     const whole = (document.body.innerText || "").slice(0, 60000);
     const own = (x) => !!x.doc && x.doc === auto?.resume?.doc; // the one this run is using is for this job, whatever the page says
@@ -773,14 +821,21 @@ globalThis.__jobFormFiller ??= (() => {
     const dt = new DataTransfer(), ok = `Attached ${file.name}. Check that the page shows it.`, no = "The page didn't take the file. Please add it yourself.";
     dt.items.add(new File([bytesOf(file)], file.name, { type: file.type || "application/pdf" }));
     const give = (el) => { el.files = dt.files; const n = el.files.length; fire(el, "input", "change"); return n; };
-    if (!f.slot) return give(f.el) ? ok : no;
+    if (!f.slot) {
+      if (f.el.files?.length) return "A file is already selected. Review or remove it first.";
+      give(f.el);
+      await sleep(450);
+      const selected = boxFor(what)?.el.files;
+      return selected?.length === 1 && selected[0].name === file.name && selected[0].size === dt.files[0].size ? ok : no;
+    }
     const old = slotFile(f);
-    if (old === file.name) return ok;
+    if (old === file.name) return "A file with that name is already here. Check its contents first.";
     if (old) return `The ${name} box already holds ${old}. Remove it on the page, then press Attach.`;
     const input = await openSlot(f);
     if (!input) return `I couldn't open the ${name} box. Press Download, then add the file yourself.`;
     const before = refusal(boxFor(what)), pop = input.closest(POPUP), done = () => { const now = boxFor(what); return !!now && slotFile(now) === file.name; };
     const why = () => { const now = refusal(boxFor(what)); return now === before ? "" : now; };
+    if (input.files?.length) return "Review the file already in this box first.";
     give(input);
     await until(() => done() || why(), 1500);
     // Some pop-ups wait for their own Upload button. Only that one, in that pop-up, is ever pressed.
@@ -811,14 +866,17 @@ globalThis.__jobFormFiller ??= (() => {
     } finally { window.removeEventListener("click", hold, true); }
   }
 
-  const onPage = (name) => document.body.innerText.includes(name) || scan().some((f) => f.kind === "file" && [...(f.el.files || [])].some((y) => y.name === name));
+  const onPage = (name) => scan().some((f) => f.kind === "file" && (f.slot ? slotFile(f) === name : [...(f.el.files || [])].some((y) => y.name === name))) ||
+    [...document.querySelectorAll("[data-automation-id=file-upload-item]")].some((e) => e.innerText.includes(name));
   // Several files in one box, as if you had picked them together. Returns the names the page didn't take.
   async function putSeveral(files) {
     const give = (list) => { const f = boxFor("resume"); if (!f) return; const dt = new DataTransfer(); for (const x of list) dt.items.add(new File([bytesOf(x)], x.name, { type: x.type || "application/pdf" })); f.el.files = dt.files; fire(f.el, "input", "change"); };
     const left = () => files.filter((x) => !onPage(x.name));
+    if (boxFor("resume")?.el.files?.length) return files.map((x) => x.name);
     give(files);
+    await sleep(450);
     await until(() => !left().length, 15000);
-    for (const x of left()) { give([x]); await until(() => onPage(x.name), 10000); } // some boxes take only one at a time
+
     return left().map((x) => x.name);
   }
 
@@ -1075,7 +1133,7 @@ globalThis.__jobFormFiller ??= (() => {
       const p = x.papers, left = p && ours().includes(x) && !p.asks.one ? ["letter", "transcript"].filter((k) => !p.asks[k]) : [];
       if (!left.length) return [];
       return [h("p", { textContent: `The posting I have doesn't ask for a ${left.map(paperName).join(" or ")}. You can still add ${left.length > 1 ? "them" : "it"}.` }),
-        h("div", { className: "row tight" }, ...left.map((k) => h("button", { className: "b", textContent: k === "transcript" ? "Add transcript" : p.letter ? "Add cover letter" : "Write and add cover letter (about 5¢ of AI)", onclick: doing((y) => extra(y, k), x, k === "letter" && !p.letter ? "Writing the cover letter. This takes up to a minute…" : "Getting the file…") })))];
+        h("div", { className: "row tight" }, ...left.map((k) => h("button", { className: "b", textContent: k === "transcript" ? "Add transcript" : p.letter ? "Add cover letter" : "Write and add cover letter (uses your AI)", onclick: doing((y) => extra(y, k), x, k === "letter" && !p.letter ? "Writing the cover letter. This takes up to a minute…" : "Getting the file…") })))];
     };
     // The posting asks for more than a resume.
     const papersRow = (x) => {

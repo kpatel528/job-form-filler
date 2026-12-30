@@ -19,11 +19,15 @@ To see the guide again, right-click the extension's icon and choose **How to use
 4. After answering the orange ones, press **Remember my answers** to reuse them on later forms.
 5. Check everything and submit it yourself. On forms with several pages, click the icon on each page.
 
+## Website and Mac pairing
+
+Connect the website first. Under My details choose Pair Mac and supply the same current extension key for the Mac writer connected to the same database. Both copies of Job Radar need the updated API. Pairing is optional. The website still supplies the queue and existing PDFs. A job waiting for a writer can be retried later.
+
 ## Apply queue
 
 1. In your [Job Radar](https://github.com/kpatel528/job-radar-app), open **Settings, Extension** and make a key. On this extension's **My details** page, enter your Job Radar's address and the key under **Job Radar** and press **Connect**. The browser asks for permission to reach that address.
 2. Answer the questions on **My details**. Every blank one is a question a form will stop at.
-3. Right-click the extension's icon and choose **Open the apply queue**. Tick some jobs and press **Start**. The browser asks once for permission to open employers' sites.
+3. Right-click the extension's icon and choose **Open the apply queue**. Tick some jobs and press **Start**. Approve access for the selected employers. Start stays disabled if the list cannot refresh. Reloading checks each saved tab and posting before offering recovery. Offline changes are retried on refresh.
 4. Keep that tab open. Up to five jobs are filled side by side, each in its own tab. When one needs you, you're taken to it, or get a sound and one pop-up if you're doing something else. The rest wait in line without a sound, and you go to the next one once you press Continue, submit or skip. **Do this later** puts a form at the end of the line. Two jobs on one employer's site take turns. On a Mac, notifications must be allowed for your browser in System Settings.
 5. If part of a description is behind "Show more", it is opened first, so the resume is built from the whole text. Every job in the list says **Resume built** or **No resume yet**, and you can show only one kind.
 6. Closed and broken links are listed at the bottom of the page and in Job Radar's Discord message.
@@ -34,7 +38,7 @@ Links on LinkedIn, Indeed, Jobright, csjobs.ca and other job boards are not clic
 
 The job sheets sync at 12:03 and 18:00 while the browser is open. Job Radar's own hourly timer covers the rest.
 
-The list is grouped by when each job was posted: the last 24 hours first, then 1 to 3 days ago, then older ones. The run follows that order. Use **Posted any time** to show one period only.
+The list is grouped by when each job was posted: the last 24 hours first, then 1 to 3 days ago, then older ones. The run follows that order. Use **Posted any time** to show one period only, or pick **Choose hours or days…** and type your own, such as 36 hours or 5 days.
 
 **Skip** takes a job off your list. **Already expired** does the same and marks it "maybe closed" in Job Radar. **Put back** undoes either (a skipped job only until you reload the page).
 
@@ -48,7 +52,7 @@ On an application's last page, the run (or the icon) reads the page back and com
 
 ## Signing in
 
-Save one email and password on **My details**, under **Job site sign-in**. On Workday, iCIMS, Taleo, SuccessFactors and BrassRing, an apply run signs in with it, at most twice per site. If that fails it fills in the sign-up form and rings: read the terms and press Create Account yourself, and it goes on from there. On a sign-in page you opened yourself, the icon fills the boxes and you press the button. It has been tested on a copy of Workday's pages.
+Optionally save one email and password for the current browser session on **My details**, under **Job site sign-in**. On Workday, iCIMS, Taleo, SuccessFactors and BrassRing, an apply run signs in with it, at most twice per site. If that fails it fills in the sign-up form and rings: read the terms and press Create Account yourself, and it goes on from there. On a sign-in page you opened yourself, the icon fills the boxes and you press the button. It has been tested on a copy of Workday's pages.
 
 ## Terms, privacy and cookie boxes
 
@@ -59,7 +63,7 @@ Save one email and password on **My details**, under **Job site sign-in**. On Wo
 
 ## When something isn't filled
 
-The apply queue page lists **What happened on each form**: how much was filled on each page, and which questions were left and why. **Copy the report** copies it, with the questions only and none of your answers.
+The apply queue page lists **What happened on each form**: how much was filled on each page, and which questions were left and why. **Copy private report** shares only the platform type, state, steps and unanswered counts.
 
 ## What it won't do
 
@@ -73,7 +77,7 @@ The apply queue page lists **What happened on each form**: how much was filled o
 
 ## Your data
 
-Details, resumes, remembered answers and the job-site password are stored unencrypted in this browser profile, on this computer. The code that works inside a job site can't read that storage: it gets your details, the names of your resumes and the one file you pick, never the Job Radar key or the password. It talks to your own Job Radar only: job links, descriptions, resumes and what happened to each job. Your answers are never sent there. The job site receives what is put in its form, and some sites (Ashby is one) save each answer as it is typed, before you submit.
+Details, uploaded resumes and remembered answers are stored unencrypted in this browser profile, on this computer. The code that works inside a job site can't read that storage: it gets your details, the names of your resumes and the one file you pick, never the Job Radar key or the password. It talks to your own Job Radar only: job links, descriptions, resumes and what happened to each job. Your answers are never sent there. The job site receives what is put in its form, and some sites (Ashby is one) save each answer as it is typed, before you submit.
 
 ## For developers
 
@@ -82,3 +86,7 @@ Details, resumes, remembered answers and the job-site password are stored unencr
 ## Licence
 
 [MIT](LICENSE). pdf.js in `vendor/` is Apache 2.0.
+
+## Updating a local unpacked copy
+
+Run `python3 tools/update_local.py ~/Documents/job-form-filler` to compare packaged runtime files. Add `--apply ~/Downloads/job-filler-backup-1` with a new folder name to save the previous runtime and update. Existing host permissions are preserved. Reload Job Form Filler from the browser's extensions page after completing any active applications.

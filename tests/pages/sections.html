@@ -26,6 +26,18 @@ const FORM = [
     ["text", "What is your Grade Point Average (GPA) as a percentage (%)? / Quelle est votre moyenne pondérée cumulative (MPC) en pourcentage (%)?", "gpa", 1], ["pick", "What is your expected graduation year?", "grad", 1, ["2026", "2027", "2028"]],
     ["radio", "Are you enrolled in an accredited co-op program?/Êtes-vous inscrit à un programme coopératif agréé?", "coop", 1, YN]]],
 ];
+// ?form=work: a work-term application whose required star is only drawn next to the name, never announced, as some of these sites do.
+if (Q.get("form") === "work") FORM.splice(0, FORM.length,
+  ["Profile Information", [["text", "First Name", "firstName", 1], ["text", "Last Name", "lastName", 1], ["pick", "How did you hear about this position?", "hear", 1, ["Career Fair", "Friend", "Professor"]], ["text", "If other, please list below:", "otherHear"]]],
+  ["Voluntary Questions", [["pick", "Please select the gender below that you most closely identify with:", "gender", 1, ["Man", "Woman", "Prefer not to say"]],
+    ["pick", "Please select the option below which best describes your self-identification as an Indigenous person:", "indigenous", 1, ["First Nations", "Not Indigenous", "Prefer not to say"]],
+    ["pick", "Please select the option below which best describes your visible minority group:", "minority", 1, ["South Asian", "Black", "Prefer not to say"]]]],
+  ["Job-Specific Information", [["radio", "Are you eligible to work in the country or countries in which this position is located? (i.e. I have a current Canadian, United States, or Australian work permit, I am a permanent resident, or I am a citizen)", "auth", 1, ["Yes", "No"]],
+    ["radio", "This position requires full-time availability throughout the work term. Are you able to meet this requirement?", "full", 1, ["Yes", "No"]],
+    ["radio", "I am currently enrolled as a student in a post-secondary institution and will be returning to school after my work term", "back", 1, ["Yes", "No"]]]],
+  ["Statement of Agreement", [["text", "Please enter your full name:", "signed", 1]]]);
+// ?one-section=1: the job questions, the voluntary ones and the signature share one section.
+if (Q.get("one-section")) FORM.splice(1, 3, ["Job-Specific Information", FORM.slice(1).flatMap((x) => x[1])]);
 const field = (label, id, must, inner, cls = "") => `<div class="RCMFormField rcmFormElement ${cls}" data-id="${id}"><label class="rcmFormFieldLabel" for="${n}:_input" id="${n + 1}:">${must ? '<span class="requiredField" aria-hidden="true" role="presentation">*</span>' : ""}${label}</label><div class="fieldComponentInput">${inner}</div></div>`;
 const DRAW = {
   text: (l, id, m) => field(l, id, m, `<input data-testid="sfTextField" name="${id}" id="${n}:_input" type="text" maxlength="4000" aria-required="${!!m}" value="${values[id] || ""}">`),
@@ -40,6 +52,20 @@ customElements.define("x-date-picker", DatePicker);
 let open = !!Q.get("open");
 function draw() { app.innerHTML = FORM.map(([t, fs]) => `<div class="rcmFormSection"><div class="bar rcmFormSectionTopBar" role="button" aria-expanded="${open}"><span aria-hidden="true">▸</span><span>${t}</span></div><div class="rcmFormSectionContent ${open ? "" : "displayNone"}">${fs.map(([k, l, id, m, o]) => { n += 4; return DRAW[k](l, id, m, o); }).join("")}</div></div>`).join(""); }
 draw();
+if (Q.get("form") === "work") app.querySelectorAll(".requiredField,[aria-required]").forEach((x) => { x.removeAttribute("class"); x.removeAttribute("aria-required"); if (x.matches("[role=combobox]")) x.className = "rcmpaginatedselectinput"; });
+// ?group=1: each section is one named group, as on some of these sites, so a group can hold lists, boxes and circles together.
+if (Q.get("group")) app.querySelectorAll(".rcmFormSectionContent").forEach((x) => { x.setAttribute("role", "group"); x.setAttribute("aria-label", x.previousElementSibling.textContent); });
+// ?rows=1: work and education start empty, with an Add under them that draws one more entry. ?rows=used: one is already there.
+window.added = 0;
+if (Q.get("rows")) for (const [title, make] of [["Formal Education", (i) => DRAW.text("Institution Name", `school${i}`, 1) + DRAW.pick("Degree", `degree${i}`, 1, ["Bachelor's Degree", "College Diploma"]) + DRAW.text("Major", `major${i}`)], ["Work Experience", (i) => DRAW.text("Company Name", `company${i}`, 1) + DRAW.text("Title", `title${i}`, 1) + DRAW.text("City", `jobCity${i}`)]]) {
+  app.children[0].insertAdjacentHTML("afterend", `<div class="rcmFormSection"><div class="bar rcmFormSectionTopBar" role="button"><span>▸</span><span>${title}</span></div><div class="rcmFormSectionContent" role="group"><p>There are no items in this section.</p><div class="items"></div><a href="#" role="button"><span aria-hidden="true">⊕</span> Add</a></div></div>`);
+  const box = app.children[1]; let i = 0;
+  const more = () => { box.querySelector("p")?.remove(); n += 40; i++; box.querySelector(".items").insertAdjacentHTML("beforeend", make(i).replace(/id="(\d+):/g, (m, d) => `id="${+d + i * 9}:`)); };
+  box.querySelector("a").onclick = (e) => { e.preventDefault(); window.added++; setTimeout(more, 300); };
+  if (Q.get("rows") === "used") more();
+}
+// ?star=named: the lists get their name, star and all, by reference only. ?star=beside: the star stands next to the name, not in it.
+if (Q.get("star")) app.querySelectorAll("label").forEach((l) => { const s = l.querySelector("[aria-hidden]"), box = l.parentElement.querySelector("input"); l.removeAttribute("for"); box?.removeAttribute("aria-label"); box?.setAttribute("aria-labelledby", l.id); if (s && Q.get("star") === "beside") l.before(s); });
 let popup; const shut = () => { if (popup && popup === window.keptPopup) popup.style.display = "none"; else popup?.remove(); popup = null; };
 async function list(box, filter = "") {
   shut(); await wait(filter ? 700 : 450); shut();
@@ -94,12 +120,12 @@ const REPLY = { details: () => ({ profile, saved: [], resumes: [] }), resumes: (
 const attachShadow = Element.prototype.attachShadow; Element.prototype.attachShadow = function (o) { return attachShadow.call(this, { ...o, mode: "open" }); };
 window.panel = () => [...document.documentElement.children].find((x) => x.shadowRoot)?.shadowRoot.querySelector("section");
 window.go = async (opts, more) => {
-  Object.assign(profile.answers, more?.answers); Object.assign(profile.education[0], more?.education);
+  Object.assign(profile.answers, more?.answers); Object.assign(profile.education[0], more?.education); if (more?.experience) profile.experience = more.experience; if (more?.about) built[0].about = more.about;
   window.chrome ??= {}; chrome.runtime = { sendMessage: async (m) => { asked.push(m.type + (m.parts ? ":" + m.parts : "")); return structuredClone(await REPLY[m.type]?.(m) ?? {}); } };
   for (const f of ["lib/match.js", "fill.js"]) (0, eval)(await (await fetch("/" + f, { cache: "no-store" })).text());
   const t = performance.now(), r = await __jobFormFiller.run(opts); await wait(900);
   if (!r) __jobFormFiller.showEmpty(), await wait(1500);
-  return { ms: Math.round(performance.now() - t), r, values, files: Object.fromEntries(Object.entries(files).map(([k, f]) => [k, f.name])), submitted, deleted, asked, panel: panel()?.innerText };
+  return { ms: Math.round(performance.now() - t), r, values, added, files: Object.fromEntries(Object.entries(files).map(([k, f]) => [k, f.name])), submitted, deleted, asked, panel: panel()?.innerText };
 };
 window.press = async (words, times = 1) => {
   const find = panel().querySelector("input[type=search]"); find.value = words; find.dispatchEvent(new Event("input")); await wait(300);
