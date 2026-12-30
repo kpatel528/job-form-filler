@@ -21,7 +21,7 @@ To see the guide again, right-click the extension's icon and choose **How to use
 
 ## Website and Mac pairing
 
-Connect the website first. Under My details choose Pair Mac and supply the same current extension key for the Mac writer connected to the same database. Both copies of Job Radar need the updated API. Pairing is optional. The website still supplies the queue and existing PDFs. A job waiting for a writer can be retried later.
+Connect the website first. Under My details choose Pair Mac and supply the same current extension key for the Mac writer connected to the same database. Both copies of Job Radar need the updated API. Pairing is optional: a description you paste while only the website is connected is handed to your Mac, which writes the resume while this page waits. The extension only taps http://127.0.0.1:8765 for that and sends it no key. The website still supplies the queue and existing PDFs. A job waiting for a writer can be retried later.
 
 ## Apply queue
 

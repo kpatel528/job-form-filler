@@ -1,7 +1,7 @@
 // The apply run: several applications side by side, and one line of the ones that need you (lib/line.js). It lives in this page, not in the background worker, because the browser stops workers during long waits.
 // It can press Apply and Next (lib/page.js). It can sign in on a few known application systems
 // (lib/signin.js). It has no code that presses Submit or Create Account, or that gets past a CAPTCHA.
-import { api, radar, toBase64, writeApi } from "./lib/radar.js";
+import { api, radar, toBase64, wakeMac, writeApi } from "./lib/radar.js";
 import { canSignIn, countryOf, isBoard, isWeb, otherJob, siteOf } from "./lib/sites.js";
 import { GROUPS, age, group, hoursIn, inOrder, within as postedWithin } from "./lib/when.js";
 import { inLineOrder, limit, nextJob, nextUp, room } from "./lib/line.js";
@@ -276,11 +276,27 @@ async function getResume(j, jd) {
   if (j.resume) return j.resume;
   return (j.making ??= makeResume(j, jd).finally(() => { j.making = null; }));
 }
+// The website can't write with your ChatGPT plan, so it hands the job to your Mac. This waits for it, as long as the Mac is at work.
+async function fromMac(j, e, get) {
+  await wakeMac();
+  for (let i = 0, idle = 0; i < 75; i++) {
+    if (j.over) throw OVER();
+    if (run.stop && !j.mine) throw stopped(run.why);
+    const { state } = await api(`asked/${j.id}`);
+    if (state === "ready") return get();
+    if (state === "failed") throw stopped("Your Mac couldn't make this resume. Try again, or open it in Resume Studio.");
+    idle = state === "waiting" ? idle + 1 : 0;
+    if (idle > 5) break;
+    say(j, state === "building" ? "Your Mac is writing the resume. This can take a minute or two." : "Asking your Mac to write the resume");
+    await sleep(6000);
+  }
+  throw stopped(e.message);
+}
 async function makeResume(j, jd) {
   const text = [j.jd, jd].filter(Boolean).sort((a, b) => b.length - a.length)[0] || "";
   const get = () => (hasResume(j) ? api : writeApi)("resume", { job_id: j.id, jd: jd === EARLY ? j.jd || "" : text.slice(0, 30000) });
   if (jd !== EARLY) say(j, hasResume(j) ? "Getting its resume" : "Waiting for its resume to be built");
-  const r = hasResume(j) ? await get() : await build(() => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); say(j, "Building the resume. This can take a minute or two."); return get(); });
+  const r = hasResume(j) ? await get() : await build(() => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); say(j, "Building the resume. This can take a minute or two."); return get().catch((e) => { if (!e.waiting) throw e; return fromMac(j, e, get); }); });
   run.cost += r.cost || 0;
   const file = { name: r.name, type: "application/pdf", data: toBase64(await api(`resume/${r.pdf_doc_id}`, null, { raw: true })), job: j.id, doc: r.pdf_doc_id, label: `${j.company}, ${j.title}` };
   // Keep personal uploads. Built documents are fetched by ID, never copied into the persistent cache.
@@ -382,7 +398,7 @@ async function guarded(j, work) {
     if (j.over || e.over) return;
     if (await sentIt(j)) return applied(j);
     if (j.over) return;
-    if (e.status === 402) return park(j, "This résumé needs the Mac writer or a plan reset. Check My details and retry this job.");
+    if (e.status === 402) return park(j, e.message);
     if ([401, 429].includes(e.status) || e.offline) { halt(e.message); j.state = "waiting"; j.note = ""; letGo(j); draw(); return; }
     if (j.tab && !(await chrome.tabs.get(j.tab).catch(() => null))) j.tab = null; // closed a moment ago
     if (j.opened && !j.tab && !e.broken) return record(j, "needs", gone(j));
@@ -708,12 +724,16 @@ async function markSent(j) {
 }
 function paste(j) {
   return button("Paste description", (e) => {
-    const li = e.target.closest("li"), t = h("textarea", { placeholder: "Paste the job description here", ariaLabel: "Job description" });
+    const li = e.target.closest("li"), t = h("textarea", { placeholder: "Paste the job description here", ariaLabel: "Job description", value: j.jd || "" });
     e.target.replaceWith(button("Build resume", () => {
       if (t.value.trim().length < 300) return toast("That's too short to build a resume from");
       j.jd = t.value.trim();
       const was = j.state;
-      pressed(j, async () => { await getResume(j, ""); finish(j, was, `Resume ready: ${j.resume.name}`); });
+      pressed(j, async () => {
+        // Without a resume the job stays where it is, with the reason and what you pasted, so you can try again.
+        try { await getResume(j, ""); } catch (e) { if (e.over || e.offline || [401, 429].includes(e.status)) throw e; toast(e.message); return finish(j, was, e.message); }
+        finish(j, was, `Resume ready: ${j.resume.name}`);
+      });
     }));
     li.append(t); t.focus();
   });
