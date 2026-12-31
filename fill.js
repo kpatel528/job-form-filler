@@ -781,7 +781,7 @@ globalThis.__jobFormFiller ??= (() => {
   // Brings the file over from Job Radar when it isn't in this browser yet. Returns what went wrong, or nothing.
   async function fetchFile(x) {
     if (!x.data) { // a file made just now already has its content
-      const r = await chrome.runtime.sendMessage({ type: "resume", id: x.doc, name: x.name }).catch((e) => ({ error: e.message }));
+      const r = await ask({ type: "resume", id: x.doc, name: x.name });
       if (!r?.value) return `I couldn't get that resume. ${r?.error || ""}`;
       x.data = r.value;
     }
@@ -885,7 +885,8 @@ globalThis.__jobFormFiller ??= (() => {
   const needsPapers = (p) => !!(p?.asks && (p.asks.letter || p.asks.transcript));
   const paperNames = (p) => [p.asks.letter && "cover letter", p.asks.transcript && "transcript"].filter(Boolean).join(" and ");
   const paperName = (k) => (k === "letter" ? "cover letter" : k);
-  const ask = (m) => chrome.runtime.sendMessage(m).catch((e) => ({ error: e.message, cut: true }));
+  // A page left open while the extension was reloaded keeps the old panel, which can't reach the extension any more.
+  const ask = async (m) => { try { return await chrome.runtime.sendMessage(m); } catch (e) { return !chrome.runtime?.id || /context invalidated/i.test(e.message) ? { error: "The extension was updated. Reload this page, then try again." } : { error: e.message, cut: true }; } };
   // Uses the letter Job Radar already has, or has it write one. If the browser stops waiting, the letter is still being written, so look again.
   async function getLetter(x) {
     if (x.papers.letter) return "";
@@ -899,12 +900,18 @@ globalThis.__jobFormFiller ??= (() => {
     if (!r?.value) throw new Error(`I couldn't get your ${parts.map((p) => (p === "letter" ? "cover letter" : p)).join(", ")}. ${r?.error || ""}`);
     return { name, type: "application/pdf", data: r.value };
   }
+  // Why your transcript can't be used, or nothing. What the panel was told may be old, so a "no" is always asked again.
+  async function noTranscript(x) {
+    if (x.papers.transcript === "ready") return "";
+    const now = await ask({ type: "papers", id: x.doc });
+    if (!now?.value) return `I couldn't check your transcript with Job Radar. ${now?.error || ""}`;
+    x.papers = now.value;
+    return { ready: "", off: "Your transcript is switched off for me. Turn it on in Job Radar, under Settings, Extension, then try again." }[x.papers.transcript] ?? "Add your transcript as a PDF on Job Radar's Documents page, then try again.";
+  }
   // What is missing before the papers can be put together, or nothing.
   async function ready(x) {
-    if (x.papers.asks.transcript && x.papers.transcript !== "ready") { const now = await ask({ type: "papers", id: x.doc }); if (now?.value) x.papers = now.value; } // you may have switched it on since
-    const { asks, transcript } = x.papers;
-    if (asks.transcript && transcript !== "ready") return transcript === "off" ? "This job asks for your transcript. Switch it on in Job Radar, under Settings, Extension, then try again." : "This job asks for your transcript. Add it as a PDF on Job Radar's Documents page, then try again.";
-    return asks.letter ? getLetter(x) : "";
+    const wrong = x.papers.asks.transcript ? await noTranscript(x) : "";
+    return wrong || (x.papers.asks.letter ? getLetter(x) : "");
   }
   // One PDF when the posting wants one. Otherwise each paper goes in its own box, and any without a box joins the resume.
   function split(p) {
@@ -945,8 +952,7 @@ globalThis.__jobFormFiller ??= (() => {
   }
   // One paper the posting didn't ask for, because you pressed its button. It goes beside the resume and never replaces it.
   async function extra(x, kind) {
-    if (kind === "transcript" && x.papers.transcript !== "ready") return x.papers.transcript === "off" ? "Your transcript is switched off for me. Turn it on in Job Radar, under Settings, Extension, then try again." : "Add your transcript as a PDF on Job Radar's Documents page, then try again.";
-    const wrong = kind === "letter" ? await getLetter(x) : "";
+    const wrong = await (kind === "letter" ? getLetter : noTranscript)(x);
     if (wrong) return wrong;
     const file = await getPaper(x, [kind], kind === "letter" ? x.papers.letter.name : "Transcript.pdf"), own = boxFor(kind), to = own || boxFor("resume");
     if (!to || (!own && (to.slot || !to.el.multiple))) return `${await download(file)} This page has no box for a ${paperName(kind)}, and its resume box takes one file.`;
