@@ -1,7 +1,7 @@
 // The apply run: several applications side by side, and one line of the ones that need you (lib/line.js). It lives in this page, not in the background worker, because the browser stops workers during long waits.
 // It can press Apply and Next (lib/page.js). It can sign in on a few known application systems
 // (lib/signin.js). It has no code that presses Submit or Create Account, or that gets past a CAPTCHA.
-import { api, radar, toBase64, wakeMac, writeApi } from "./lib/radar.js";
+import { LOCAL, api, radar, letterFor, toBase64, viaMac, writeApi } from "./lib/radar.js";
 import { canSignIn, countryOf, isBoard, isWeb, otherJob, siteOf } from "./lib/sites.js";
 import { GROUPS, age, group, hoursIn, inOrder, within as postedWithin } from "./lib/when.js";
 import { inLineOrder, limit, nextJob, nextUp, room } from "./lib/line.js";
@@ -277,26 +277,12 @@ async function getResume(j, jd) {
   return (j.making ??= makeResume(j, jd).finally(() => { j.making = null; }));
 }
 // The website can't write with your ChatGPT plan, so it hands the job to your Mac. This waits for it, as long as the Mac is at work.
-async function fromMac(j, e, get) {
-  await wakeMac();
-  for (let i = 0, idle = 0; i < 75; i++) {
-    if (j.over) throw OVER();
-    if (run.stop && !j.mine) throw stopped(run.why);
-    const { state } = await api(`asked/${j.id}`);
-    if (state === "ready") return get();
-    if (state === "failed") throw stopped("Your Mac couldn't make this resume. Try again, or open it in Resume Studio.");
-    idle = state === "waiting" ? idle + 1 : 0;
-    if (idle > 5) break;
-    say(j, state === "building" ? "Your Mac is writing the resume. This can take a minute or two." : "Asking your Mac to write the resume");
-    await sleep(6000);
-  }
-  throw stopped(e.message);
-}
+const macFor = (j) => ({ sleep, say: (text) => say(j, text), tick: () => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); } });
 async function makeResume(j, jd) {
   const text = [j.jd, jd].filter(Boolean).sort((a, b) => b.length - a.length)[0] || "";
   const get = () => (hasResume(j) ? api : writeApi)("resume", { job_id: j.id, jd: jd === EARLY ? j.jd || "" : text.slice(0, 30000) });
   if (jd !== EARLY) say(j, hasResume(j) ? "Getting its resume" : "Waiting for its resume to be built");
-  const r = hasResume(j) ? await get() : await build(() => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); say(j, "Building the resume. This can take a minute or two."); return get().catch((e) => { if (!e.waiting) throw e; return fromMac(j, e, get); }); });
+  const r = hasResume(j) ? await get() : await build(() => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); say(j, "Building the resume. This can take a minute or two."); return get().catch((e) => { if (!e.waiting) throw e; return viaMac(j.id, e, macFor(j)).then(get); }); });
   run.cost += r.cost || 0;
   const file = { name: r.name, type: "application/pdf", data: toBase64(await api(`resume/${r.pdf_doc_id}`, null, { raw: true })), job: j.id, doc: r.pdf_doc_id, label: `${j.company}, ${j.title}` };
   // Keep personal uploads. Built documents are fetched by ID, never copied into the persistent cache.
@@ -307,7 +293,7 @@ async function makeResume(j, jd) {
   j.missing = r.missing || [];
   j.papers = r.papers || null;
   // The posting asks for a cover letter: have it written while the form opens.
-  if (j.papers?.asks.letter && !j.papers.letter && mode() !== "resume") j.lettered = build(() => { if (run.stop && !j.mine) throw stopped(run.why); return writeApi(`papers/${r.pdf_doc_id}/cover-letter`, {}); }).then((l) => { j.papers.letter = l; }, () => { /* the form asks again, and says why */ });
+  if (j.papers?.asks.letter && !j.papers.letter && mode() !== "resume") j.lettered = build(() => { if (run.stop && !j.mine) throw stopped(run.why); return letterFor(r.pdf_doc_id, { ...macFor(j), most: 35, say: () => {} }); }).then((l) => { j.papers.letter = l; }, () => { /* the form asks again, and says why */ });
   return (j.resume = file);
 }
 
@@ -663,6 +649,8 @@ async function begin() {
   let profile;
   try {
     if (origins.length && !(await chrome.permissions.request({ origins }))) return toast("Grant access to the selected employers to continue.");
+    const { askMac } = await chrome.storage.local.get("askMac");
+    if (askMac) { await chrome.storage.local.remove("askMac"); await chrome.permissions.request(LOCAL).catch(() => false); } // no is fine: the Mac still looks every hour
     ({ profile } = await chrome.storage.local.get("profile"));
     if (!fresh || generation !== loadId || run.on || account !== await whose()) return;
   } catch (e) { return toast(e.message); }

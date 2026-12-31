@@ -1,5 +1,5 @@
 // A click on the toolbar icon fills the current page. The only thing that runs by itself is the job sheet sync.
-import { api, radar, toBase64, writeApi } from "./lib/radar.js";
+import { api, letterFor, radar, toBase64 } from "./lib/radar.js";
 import { canSignIn, countryOf, isBanned } from "./lib/sites.js";
 import { fromForm, fromUs, keepLayout, mergeAnswers } from "./lib/guard.js";
 const FILES = ["lib/match.js", "fill.js"];
@@ -85,7 +85,7 @@ const oneFile = async ({ id, name }) => {
   return toBase64(await api(`resume/${id}`, null, { raw: true }));
 };
 // The papers a posting asks for next to the resume. Job Radar hands over the transcript only if you switched that on there.
-const papers = ({ id }, more = "", body = null, opt) => { if (!Number.isInteger(id)) throw new Error("That resume isn't from Job Radar."); return (more === "/cover-letter" ? writeApi : api)(`papers/${id}${more}`, body, opt); };
+const papers = ({ id }, more = "", body = null, opt) => { if (!Number.isInteger(id)) throw new Error("That resume isn't from Job Radar."); return api(`papers/${id}${more}`, body, opt); };
 const onePaper = async (m) => toBase64(await papers(m, `/file?parts=${String(m.parts).replace(/[^a-z,]/g, "")}`, null, { raw: true }));
 // Each built resume with where its job is, from the job list this browser last loaded, for questions such as "the country this job is in".
 const builtFor = async (resumes) => {
@@ -95,7 +95,7 @@ const builtFor = async (resumes) => {
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   if (!fromForm(from, chrome.runtime.id) || isBanned(from.url)) return;
   const work = m?.type === "details" ? noFiles : m?.type === "layout" ? () => layout(m.value) : m?.type === "remember" ? () => remember(m.answers) : m?.type === "resumes" ? async () => ((await radar()).key ? builtFor((await api("resumes")).resumes) : []) : m?.type === "resume" ? () => oneFile(m)
-    : m?.type === "papers" ? async () => papers(m) : m?.type === "letter" ? async () => papers(m, "/cover-letter", {}) : m?.type === "paper" ? () => onePaper(m) : null;
+    : m?.type === "papers" ? async () => papers(m) : m?.type === "letter" ? async () => { if (!Number.isInteger(m.id)) throw new Error("That resume isn't from Job Radar."); return letterFor(m.id, { most: 35, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }); } : m?.type === "paper" ? () => onePaper(m) : null;
   if (!work) return;
   work().then((value) => reply(m.type === "details" ? value : { value }), (e) => reply(m.type === "details" ? null : { error: e.message }));
   return true;

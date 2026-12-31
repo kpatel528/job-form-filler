@@ -801,7 +801,7 @@ globalThis.__jobFormFiller ??= (() => {
     await run("again");
     return `${said} The site cleared the form after the upload, so I filled it again.`;
   }
-  const attachPicked = async (x) => (await fetchFile(x)) || afterUpload(await attach(x));
+  const attachPicked = async (x) => afterUpload(await attach(x));
   // For a site whose upload box I can't reach: a copy on your computer, to add yourself.
   async function download(x) {
     const wrong = await fetchFile(x);
@@ -813,7 +813,7 @@ globalThis.__jobFormFiller ??= (() => {
   }
   const LETTER = /cover(ing)? letter|lettre de (motivation|pr[ée]sentation)/i, TRANSCRIPT = /transcript|relev[ée]s? de notes/i;
   const boxFor = (what) => scan().find((f) => f.kind === "file" && f.el.isConnected && (what === "resume" ? isResumeField(f) : !isResumeField(f) && (what === "letter" ? LETTER : TRANSCRIPT).test(f.label)));
-  const attach = async (x) => { const said = await put("resume", x); if (/^Attached/.test(said)) inside = { x, files: [{ name: x.name, parts: ["resume"] }] }; return said; };
+  const attach = async (x) => { const said = (await fetchFile(x)) || await put("resume", x); if (/^Attached/.test(said)) inside = { x, files: [{ name: x.name, parts: ["resume"] }] }; return said; };
   // Puts a file in the box for a resume, letter or transcript. A box that already holds something is never emptied: that would delete your file on the site.
   async function put(what, file) {
     const f = boxFor(what), name = what === "letter" ? "cover letter" : what;
@@ -901,6 +901,7 @@ globalThis.__jobFormFiller ??= (() => {
   }
   // What is missing before the papers can be put together, or nothing.
   async function ready(x) {
+    if (x.papers.asks.transcript && x.papers.transcript !== "ready") { const now = await ask({ type: "papers", id: x.doc }); if (now?.value) x.papers = now.value; } // you may have switched it on since
     const { asks, transcript } = x.papers;
     if (asks.transcript && transcript !== "ready") return transcript === "off" ? "This job asks for your transcript. Switch it on in Job Radar, under Settings, Extension, then try again." : "This job asks for your transcript. Add it as a PDF on Job Radar's Documents page, then try again.";
     return asks.letter ? getLetter(x) : "";
