@@ -14,10 +14,16 @@ const { chromium } = require("playwright"), assert = require("node:assert/strict
     window.chrome={storage:{local:area(localStorage),session:area(sessionStorage),onChanged:event},notifications:{onClicked:event,clear(){},create(){}},
       permissions:{request:async x=>{granted.push(...x.origins);x.origins.forEach(y=>allowed.add(y));return true},contains:async x=>x.origins.every(y=>allowed.has(y))},
       tabs:{onActivated:event,onRemoved:event,get:async()=>({...tab}),query:async()=>[],update:async()=>tab,getCurrent:async()=>({id:1,windowId:1}),create:async()=>tab},
-      windows:{onFocusChanged:event,getLastFocused:async()=>({}),update:async()=>{},create:async({url})=>{tab.url=url;setTimeout(()=>{tab.url=o.stay?url:"https://careers.example.test/job";tab.status="complete"},150);return{id:1,tabs:[tab]}}},
-      scripting:{executeScript:async()=>[{frameId:0,documentId:"d",result:page()}]},webNavigation:{onCreatedNavigationTarget:event,getAllFrames:async()=>[{frameId:0,documentId:'d',url:tab.url}]},
+      windows:{onFocusChanged:event,getLastFocused:async()=>({}),update:async()=>{},create:async({url})=>{tab.url=url;setTimeout(()=>{tab.url=o.stay?url:o.to||"https://careers.example.test/job";tab.status="complete"},150);return{id:1,tabs:[tab]}}},
+      scripting:{executeScript:async({func,args})=>{
+        if(!o.account) return[{frameId:0,documentId:"d",result:page()}];
+        const src=String(func||""), done=x=>[{frameId:0,documentId:"d",result:x}];
+        if(src.includes("choose(")){(window.chosen??=[]).push(args[0].email);return done(true);}
+        if(args?.[0]?.auto){window.filled=(window.filled||0)+1;return done({needs:[],left:[],filled:5,fields:5,terms:1,agreed:[],resumeBox:true,resumeOn:true,attachedDoc:5,page:"Form"});}
+        return done({...page(),form:true,account:true,fields:20,files:1,apply:"",submit:"Apply"});}},webNavigation:{onCreatedNavigationTarget:event,getAllFrames:async()=>[{frameId:0,documentId:'d',url:tab.url}]},
       runtime:{id:"x",onMessage:{addListener:f=>heard.push(f)},sendMessage:async()=>{},getManifest:()=>({version:"0"})}};
     window.tellQueue=(m,from)=>{let got="none";heard.forEach(f=>f(m,from,v=>{got=v}));return got;};
+    if(o.login) chrome.storage.session.set({login:o.login});if(o.to) allowed.add(new URL(o.to).origin+"/*");
     chrome.storage.local.set({radar:{url:"https://test.invalid",key:"synthetic"},profile:{basics:{firstName:"Sam"}}});
     const at=new Date().toISOString(),job={id:7,company:"Example",title:"Developer Intern",url:"https://go.example.test/a",posted_at:at},other={id:8,company:"Birch",title:"Data Intern",url:"https://go.example.test/b",posted_at:at};
     let left=o.fail?1:0;window.hold=!!o.hold;
@@ -46,6 +52,13 @@ const { chromium } = require("playwright"), assert = require("node:assert/strict
   await p.locator("#list").getByText("Resume built").waitFor();
   assert.equal((await made(p))[0].jd,JD);assert.equal((await made(p))[0].job_id,7);assert.ok((await p.evaluate(()=>granted)).includes("https://careers.example.test/*"));
   assert.deepEqual(p.errors,[]);await p.close();
+
+  // A form that makes your account on the same page is filled, not signed in to. The password goes only to a known application system.
+  for(const [to,login,chosen] of [["https://career2.successfactors.eu/job",{email:"jobs@example.test",password:"Made-up-9"},["jobs@example.test"]],["https://career2.successfactors.eu/job",null,[]],["https://careers.example.test/job",{email:"jobs@example.test",password:"Made-up-9"},[]]]){ // leak-ok: made up
+    p=await queue({account:true,to,login});await line(p,"Developer Intern").locator("input").check();await p.locator("#start").click();await press(p.locator("#needs"),`Allow ${new URL(to).host}`);
+    await p.getByText(/Open the terms or privacy link on the page/).first().waitFor();
+    assert.deepEqual(await p.evaluate(()=>[filled,window.chosen||[]]),[1,chosen]);assert.equal(await p.getByText(/Sign in or create an account/).count(),0);assert.deepEqual(p.errors,[]);await p.close();
+  }
 
   // Straight from the list: too short is refused, a failure keeps your text and says why, the next try works, and no page is opened.
   p=await queue({fail:true});let l=line(p,"Data Intern");

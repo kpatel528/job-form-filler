@@ -2,6 +2,7 @@
 // It can press Apply and Next (lib/page.js). It can sign in on a few known application systems
 // (lib/signin.js). It has no code that presses Submit or Create Account, or that gets past a CAPTCHA.
 import { LOCAL, api, radar, letterFor, toBase64, viaMac, writeApi } from "./lib/radar.js";
+import { newAccount } from "./lib/account.js";
 import { canSignIn, countryOf, isBanned, isBoard, isWeb, otherJob, siteOf } from "./lib/sites.js";
 import { GROUPS, age, group, hoursIn, inOrder, within as postedWithin } from "./lib/when.js";
 import { fromForm } from "./lib/guard.js";
@@ -220,7 +221,7 @@ async function look(j) {
   const form = all.filter((r) => r.result.form).sort((a, b) => b.result.fields - a.result.fields)[0];
   const act = form || all.find((r) => r.frameId === 0 && (r.result.apply || r.result.next)) || all.find((r) => r.result.apply);
   const p = act?.result || top;
-  return { ...top, topDocument: all.find(r => r.frameId === 0)?.documentId, form: !!form, documentId: (act || all.find((r) => r.frameId === 0))?.documentId, frame: act?.frameId ?? 0, frameUrl: p.url, apply: form ? "" : p.apply, next: p.next, submit: p.submit, fields: p.fields, closed: form || p.apply ? "" : top.closed,
+  return { ...top, topDocument: all.find(r => r.frameId === 0)?.documentId, form: !!form, documentId: (act || all.find((r) => r.frameId === 0))?.documentId, frame: act?.frameId ?? 0, frameUrl: p.url, apply: form ? "" : p.apply, next: p.next, submit: p.submit, fields: p.fields, account: !!form?.result.account, closed: form || p.apply ? "" : top.closed,
     done: !form && !all.some((r) => r.result.password || r.result.submit) && (top.done || all.some((r) => r.result.done && r.result.fields === 0)), password: all.some((r) => r.result.password), login: all.filter((r) => r.result.password).map((r) => ({ frame: r.frameId, url: r.result.url, signup: r.result.signup }))[0], wall: all.some((r) => r.result.wall), sig: all.map((r) => r.result.sig).join("¦"), key: all.map((r) => r.result.key).join("¦"), grew: all.some((r) => r.result.grew), loading: tab.status !== "complete" };
 }
 // How long a page must hold still before it is believed. Longer when it still looks busy, or when being wrong would matter.
@@ -435,7 +436,7 @@ async function start(j) {
       j.state = "board"; j.note = j.resume ? `Resume ready: ${j.resume.name}` : hasResume(j) ? "" : "I may not read this site. Open it and copy the description, then press Paste description to get a resume.";
       return draw();
     }
-    j.agreed = [];
+    j.agreed = []; j.terms = false;
     step(j, 10, 28, 12); say(j, "Opening the job and reading its description");
     await open(j, r.url);
     if (!await chrome.permissions.contains({ origins: [new URL(r.url).origin + "/*"] })) {
@@ -524,6 +525,7 @@ async function fill(j, p, resume) {
   mustBeOurs(j, await chrome.tabs.get(j.tab));
   step(j, 88, 98, 25); say(j, "Filling the form");
   await script({ target: { tabId: j.tab, documentIds: [p.documentId] }, files: ["lib/match.js", "fill.js"] });
+  if (p.account && p.frame === 0) await newAccount({ tabId: j.tab, documentIds: [p.documentId] }, p.frameUrl).catch(() => false);
   const opts = { auto: true, source: j.source, country: countryOf(j.locations), places: j.locations, resume, papers: j.papers };
   const go = async () => (await script({ target: { tabId: j.tab, documentIds: [p.documentId] }, func: async (o) => { try { return await globalThis.__jobFormFiller.run(o); } catch (e) { globalThis.__jobFormFiller?.showError(e.message); return { failed: e.message }; } }, args: [opts] }, 280000))[0]?.result;
   // You may finish the form and submit it yourself while it's still being filled.
@@ -537,6 +539,7 @@ async function fill(j, p, resume) {
   if (r.needs.length && (await sleep(300), await more())) { const again = await go(); if (again && !again.failed) r = { ...again, filled: Math.max(again.filled, r.filled) }; } // some questions only appear after others are answered
   const page = { name: r.page, filled: r.filled, total: r.fields, left: r.left, covered: r.covered };
   j.agreed = [...new Set([...(j.agreed || []), ...(r.agreed || [])])];
+  if (r.terms) j.terms = true;
   j.site2 = siteOf(p.frameUrl || p.url);
   j.pages = [...(j.pages || []).filter((x) => x.name !== page.name), page].slice(-12);
   return r;
@@ -593,7 +596,7 @@ async function ready(j, p) {
   } catch { /* the page can't be checked, so it's yours to read */ }
   j.passed = true; j.readyUrl = p.url; j.since = Date.now(); j.quiet = false;
   const look2 = n ? `${n} to check on the review page` : "";
-  await record(j, "ready", [look2, j.agreed?.length ? `${j.agreed.length} terms or privacy box${j.agreed.length > 1 ? "es" : ""} ticked for you: read ${j.agreed.length > 1 ? "them" : "it"}` : "", j.resume ? `Resume: ${j.resume.name}` : ""].filter(Boolean).join(" · "));
+  await record(j, "ready", [look2, j.terms ? "Open the terms or privacy link on the page and accept it if you agree" : "", j.agreed?.length ? `${j.agreed.length} terms or privacy box${j.agreed.length > 1 ? "es" : ""} ticked for you: read ${j.agreed.length > 1 ? "them" : "it"}` : "", j.resume ? `Resume: ${j.resume.name}` : ""].filter(Boolean).join(" · "));
 }
 const CONFIRMED = "The site confirmed your application";
 async function applied(j) { await record(j, "applied", CONFIRMED); if (!line().length) ring("ready").catch(() => {}); }

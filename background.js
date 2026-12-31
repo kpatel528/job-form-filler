@@ -1,5 +1,6 @@
 // A click on the toolbar icon fills the current page. The only thing that runs by itself is the job sheet sync.
 import { api, letterFor, radar, toBase64 } from "./lib/radar.js";
+import { newAccount } from "./lib/account.js";
 import { canSignIn, countryOf, isBanned } from "./lib/sites.js";
 import { fromForm, fromUs, keepLayout, mergeAnswers } from "./lib/guard.js";
 const FILES = ["lib/match.js", "fill.js"];
@@ -131,7 +132,9 @@ async function fillTab(tab) {
     if (profile.cookies !== false) {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.__jrPage?.noCookies() });
     }
-    if (canSignIn(tab.url) && (await signInPage(tab.id))) return;
+    const account = (await chrome.scripting.executeScript({ target, func: () => !!globalThis.__jrPage?.look()?.account }))[0]?.result;
+    if (account) await newAccount(target, tab.url).catch(() => false);
+    else if (canSignIn(tab.url) && (await signInPage(tab.id))) return;
     const run = await Promise.race([chrome.scripting.executeScript({ target, func: async () => { try { return await globalThis.__jobFormFiller.run(); } catch (e) { globalThis.__jobFormFiller.showError(e.message); return { fields: 1 }; } } }), new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out. Review the page before retrying.")), 180000))]);
     if (!run.some((r) => r.result?.fields || r.result?.review)) {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.__jobFormFiller.showEmpty() });

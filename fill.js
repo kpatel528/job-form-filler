@@ -855,7 +855,7 @@ globalThis.__jobFormFiller ??= (() => {
       if (follow === "yes" && f.was === "N/A" && ours.has(el) && !edited.has(el)) { type(el, ""); f.was = ""; } // the answer before it changed
       const more = f.key === "skills" && f.kind === "prompt" && f.was; // some skills are in: add the ones that aren't
       if (edited.has(el) || (f.was && !more)) { f.state = mine.has(el) ? "filled" : "had"; continue; }
-      if (f.key === "secret") { f.state = "needs"; f.why = "Private, so always left for you"; continue; }
+      if (f.key === "secret") { f.state = "needs"; f.why = el.type === "password" ? "Choose one yourself, or save a job-site password on My details" : "Private, so always left for you"; continue; }
       if (mayAgree(f)) { f.key = "promise"; const r = await agreeTo(f); f.state = r === true ? "filled" : "needs"; f.why = r === true ? "" : r; continue; }
       if (f.key === "promise" || (f.kind === "tick" && !["currentJob", "relocate"].includes(f.key))) { f.state = f.required || f.key === "promise" ? "needs" : "optional"; f.why = "Yours to read and agree to"; continue; }
       if (["currentJob", "relocate"].includes(hit?.key) && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
@@ -909,7 +909,7 @@ globalThis.__jobFormFiller ??= (() => {
     const files = fields.filter((f) => f.kind === "file" && f.required && f.el.isConnected && !holds(f) && !(isResumeField(f) && holdsFile()));
     return { fields: fields.length, filled: fields.filter((f) => f.state === "filled").length, needs: [...oddParts().map(oddLine), ...[...waiting, ...files].map(plain)],
       attachedDoc: inside?.x?.doc && inside.files.some((f) => f.parts.includes("resume") && onPage(f.name)) ? inside.x.doc : null,
-      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), leftover: leftover(), short, agreed: agreed().map(plain), page: pageName(), covered: document.hidden,
+      resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), leftover: leftover(), short, agreed: agreed().map(plain), terms: toAccept().length, page: pageName(), covered: document.hidden,
       // For the record of each form: the questions and why they were left, never an answer.
       left: [...fields.filter((f) => ["needs", "optional"].includes(f.state) && f.label && f.el.isConnected && !current(f)), ...files].map((f) => ({ q: plain(f), why: f.why || (f.kind === "file" ? "A file only you can add" : ""), must: f.state === "needs" || f.kind === "file" })).concat(fields.filter((f) => f.note).map((f) => ({ q: plain(f), why: f.note }))).slice(0, 40) };
   }
@@ -1415,6 +1415,8 @@ globalThis.__jobFormFiller ??= (() => {
     if (needs.length) kids.push(h("h3", { textContent: "Needs you" }), list(needs));
     if (agreed().length) kids.push(h("h3", { textContent: "Agreed to for you. Read before you submit" }), list(agreed().map((f) => ({ ...f, why: "Untick it if you don't agree" }))));
     const noted = fields.filter((f) => f.note && f.state === "filled").map((f) => ({ ...f, why: f.note }));
+    const terms = toAccept();
+    if (terms.length) kids.push(h("h3", { textContent: "Yours to read and accept" }), list(terms.map((el) => ({ el, els: [el], label: el.textContent.trim(), why: "Open it, read it, and accept it if you agree" }))));
     kids.push(attachedBox());
     if (extras()) kids.push(h("p", { textContent: `This box also asks for your ${extras()}. Please add that yourself.` }));
     if (noted.length) kids.push(h("h3", { textContent: "Filled, but please check" }), list(noted));
@@ -1427,6 +1429,8 @@ globalThis.__jobFormFiller ??= (() => {
       h("button", { className: "b", textContent: "Fill again", onclick: () => run("again") }), settings()), status);
     mount(...kids);
   }
+  // "Read and accept the privacy statement" as a link: it opens the text, and accepting it is yours.
+  const toAccept = () => [...document.querySelectorAll("a,button,[role=button]")].filter((x) => visible(x) && /^(please )?(read|review) (and|&) (accept|agree to)\b/i.test(x.textContent.trim())).slice(0, 3);
   function drawReview() {
     const { ok, wrong, missing } = checked, left = fields.filter((f) => f.kind !== "file" && f.required && f.el.isConnected && !current(f));
     const list = (xs) => h("ul", {}, ...xs.map((x) => h("li", {}, h("div", { className: "it" }, x.q || x, x.why ? h("small", { textContent: x.why }) : ""))));
