@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Student, Systems Developer - Birch Labs</title>
+<!-- A made-up form of a site that reads the uploaded file and writes it into the form, like UltiPro. The controls are guessed from what such a page
+     shows on screen. A file called ..._Application.pdf (it has the transcript in it) turns into made-up jobs; a resume alone gives one right job.
+     ?old=1: already filled that way. ?del=ask asks first, ?del=none has no Delete button. ?typed=1 nothing. -->
+<style>body{font:14px sans-serif;margin:20px 340px 300px 20px}label{display:block}.entry{border:1px solid #ccc;padding:8px;margin:8px}</style>
+<h1>Student, Systems Developer</h1>
+<div><h2>Contact Information</h2><div><label for="fn">* First Name</label><input id="fn"></div><div><label for="ln">* Last Name</label><input id="ln"></div><div><label for="em">* Email</label><input id="em"></div><label><input type="checkbox" id="mv"> Willing to relocate</label></div>
+<div><h2>Resume</h2><label for="cv">Upload your resume</label><input type="file" id="cv"><p id="said"></p></div>
+<div><h2>Work Experience</h2><a href="#" id="plus" aria-label="Add work experience">+</a><div id="jobs"></div></div>
+<div><h2>Education</h2><div id="edus"></div></div>
+<div><h2>Skills</h2><input id="sk" aria-label="Skills" maxlength="80"><div id="tags"></div></div>
+<button id="send">Submit</button>
+<script>
+const Q = new URLSearchParams(location.search), $ = (s) => document.querySelector(s); window.files = []; window.submitted = 0; window.removed = []; let n = 0;
+$("#send").onclick = () => { submitted++; };
+const MON = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const when = (id, name, m, y) => `<div><b>${name}</b><div><label for="${id}m">Month</label><select id="${id}m">${MON.map((x) => `<option value="${x}" ${x === m ? "selected" : ""}>${x}</option>`).join("")}</select></div><div><label for="${id}y">Year (YYYY)</label><input id="${id}y" value="${y || ""}"></div></div>`;
+const text = (id, name, v, more = "") => `<div><label for="${id}">${name}</label><input id="${id}" value="${v || ""}" ${more}></div>`;
+function add(to, inner, name) {
+  const d = document.createElement("div"); d.className = "entry"; d.innerHTML = inner + (Q.get("del") === "none" ? "" : `<button type="button" class="gone">${Q.get("del") === "icon" ? '<i class="icon-trash"></i>&nbsp;' : "Delete"}</button>`); to.append(d);
+  const go = () => { removed.push(name); d.remove(); }, b = d.querySelector(".gone");
+  if (b) b.onclick = () => { if (Q.get("del") !== "ask") return setTimeout(go, 60); const m = document.createElement("div"); m.setAttribute("role", "dialog"); m.innerHTML = "<p>Delete this entry?</p><button>Cancel</button><button>Yes</button>"; document.body.append(m); m.lastChild.onclick = () => { m.remove(); go(); }; m.children[1].onclick = () => m.remove(); };
+}
+const job = (t, c, l, m, y, m2, y2, d) => { const i = `j${n++}`; add($("#jobs"), text(i + "t", "* Job Title", t) + text(i + "c", "* Company / Organization", c) + text(i + "l", "Location", l, 'maxlength="20"') + when(i + "a", "* From", m, y) + when(i + "b", "To", m2, y2) + `<label for="${i}d">Description</label><textarea id="${i}d">${d || ""}</textarea>`, c); };
+const edu = (s, d) => { const i = `e${n++}`; add($("#edus"), text(i + "s", "School Name", s) + text(i + "g", "Level of Education / Degree", d) + text(i + "f", "Major", "") + when(i + "a", "From") + when(i + "b", "To") + `<label for="${i}d">Description</label><textarea id="${i}d"></textarea>`, s); };
+const skills = (list) => { for (const s of list) { const d = document.createElement("div"); d.innerHTML = `<button type="button">×</button> <span>${s}</span> <label>Skill level <select><option value="">-</option><option>Expert</option></select></label>`; d.querySelector("button").onclick = () => { removed.push(s); d.remove(); }; $("#tags").append(d); } };
+const wrong = () => { for (let i = 0; i < 8; i++) job("", i ? `Term GPA ${i}` : "Term GPA", "", "Dec", "2026", "Dec", "2026", `ABC ${100 + i} Made-up Course A 3.0`); edu("", ""); skills(["Python", "Sql", "Digital coins", "Chemistry"]); };
+const right = () => { job("Data Intern", "Birch Labs Inc.", "", "", "", "", "", "Built reports."); edu("", ""); skills(["Python", "Sql"]); };
+if (Q.get("old")) { wrong(); $("#said").textContent = "Sam_Lee_Application.pdf has been used to pre-fill part of your application."; }
+$("#cv").onchange = async (e) => { const f = e.target.files[0].name; files.push(f); e.target.value = ""; await new Promise((r) => setTimeout(r, 500)); $("#said").textContent = `${f} has been used to pre-fill part of your application.`; /_Application/.test(f) ? wrong() : right(); };
+</script></html>

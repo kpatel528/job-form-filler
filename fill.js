@@ -513,6 +513,7 @@ globalThis.__jobFormFiller ??= (() => {
       if (k === "salary" && (el.type === "number" || /numeric|numbers? only/i.test(f.label))) v = v.replace(/[^\d.]/g, "");
       if (el.type === "number" && !/^\d+(\.\d+)?$/.test(v)) return "Needs a number";
       if (k === "phone" && el.className.includes("iti")) v = v.replace(/^\+?1[\s.-]?(?=\(?\d{3})/, "");
+      if (["jobLocation", "location"].includes(k) && el.maxLength > 0) while (v.length > el.maxLength && v.includes(",")) v = v.slice(0, v.lastIndexOf(",")).trim(); // "Toronto, Ontario, Canada" where only a few letters fit
       if (el.maxLength > 0 && v.length > el.maxLength) return `Your answer is longer than the ${el.maxLength} characters allowed`;
       type(el, v);
       await breath();
@@ -538,7 +539,7 @@ globalThis.__jobFormFiller ??= (() => {
       for (const i of hits) if (!els[i].checked) { els[i].click(); await until(() => els[i].checked, 60); }
       return hits.length ? hits.every((i) => els[i].checked) || "The form didn't accept the click" : "No option clearly matches your answer";
     }
-    if (kind === "tick") { if (k !== "currentJob" || !ans.yesno) return "Left for you"; el.click(); return el.checked || "The form didn't accept the click"; }
+    if (kind === "tick") { if (!["currentJob", "relocate"].includes(k) || !ans.yesno) return "Left for you"; el.click(); return el.checked || "The form didn't accept the click"; }
     const i = M.choose(f.opts, ans, k);
     if (i < 0) return "No option clearly matches your answer";
     const target = els[i];
@@ -566,7 +567,7 @@ globalThis.__jobFormFiller ??= (() => {
       return f.els.every((x) => x.checked) || no;
     } catch (e) { console.warn("Job Form Filler:", f.label, e); return no; }
   }
-  const agreed = () => fields.filter((f) => f.state === "filled" && f.el.isConnected && (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")));
+  const agreed = () => fields.filter((f) => f.state === "filled" && f.el.isConnected && (f.key === "promise" || (f.kind === "tick" && !["currentJob", "relocate"].includes(f.key))));
 
   // Preserve edits made while a slow upload or a second pass is in progress.
   const edited = new WeakSet();
@@ -604,6 +605,7 @@ globalThis.__jobFormFiller ??= (() => {
     if (auto?.resume && fields.some(isResumeField) && !holdsFile()) {
       attached = auto.papers && needsPapers(auto.papers) ? await attachAll({ ...auto.resume, papers: auto.papers }) : await attach(auto.resume); gave = performance.now(); // the site can read it while the rest is filled in
       await breath();
+      if (readsFile()) await resumeRead(gave); // its own entries come first, so nothing of yours is mixed into them
       fields = scan();
     }
     if (!auto && !looks) listed = false; // the panel asks Job Radar for the list itself, so the form never waits for it
@@ -661,16 +663,137 @@ globalThis.__jobFormFiller ??= (() => {
   }
   const heading = () => [document.title, ...[...document.querySelectorAll("h1,h2,[class*=jobTitle]")].slice(0, 4).map((e) => e.textContent)].join(" ");
 
+  // ---------- work history and schools a site wrote itself ----------
+  // Some sites read the uploaded file and write what they found as jobs and schools. A transcript in that file turns into made-up jobs.
+  const readsFile = () => /(^|\.)(ultipro\.(com|ca)|ukg\.(com|net))$/.test(location.hostname) || (!document.querySelector("[data-automation-id],.rcmFormSection") && [...document.querySelectorAll("h1,h2,h3,h4,h5,legend,[role=heading]")].some((x) => visible(x) && partNamed(text(x)) === "job"));
+  const HISTORY = {
+    job: { probe: "jobTitle", name: "company", mine: () => (profile.experience || []).filter((e) => e.isJob), of: (e) => [e.company, e.title], word: "work experience" },
+    edu: { probe: "school", name: "school", mine: () => profile.education || [], of: (e) => [e.school, e.school], word: "education" },
+  };
+  const INROW = ["jobTitle", "company", "jobDescription", "jobLocation", "location", "city", "currentJob", "school", "degree", "field", "gpa", "start", "end", "startMonth", "startYear", "endMonth", "endYear"];
+  const words = (s) => M.norm(s).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2 && !/^(the|and|inc|ltd|corp|company|group|college|university|institute|school|polytechnic|of)$/.test(w));
+  const like = (a, b) => { const x = words(a), y = words(b); return !!M.norm(a) && (M.norm(a) === M.norm(b) || x.some((w) => y.includes(w))); };
+  // Each entry on the page: its boxes, and whose it is. "mine" is in your details, "blank" is empty, "odd" is neither.
+  function historyRows(fs) {
+    const all = fs.filter((f) => f.kind !== "file").map((f) => ({ f, key: M.classify(f.label, { name: f.el.name, id: f.el.id, type: f.el.type })?.key || (/^\W*(company|organi[sz]ation|employer)\b.{0,30}$/i.test(f.label) ? "company" : null) }));
+    const probes = all.filter((x) => ["jobTitle", "school"].includes(x.key)), others = [...all.filter((x) => x.key && !INROW.includes(x.key)).map((x) => x.f), ...fs.filter((f) => f.kind === "file")], out = [];
+    for (const [part, H] of Object.entries(HISTORY)) {
+      const list = H.mine(), taken = new Set();
+      const rows = probes.filter((x) => x.key === H.probe && !entryOf(x.f.el) && !x.f.el.closest(".rcmFormSection")).map((x) => {
+        let box = x.f.el;
+        while (box.parentElement && box.parentElement !== document.body && !probes.some((y) => y !== x && box.parentElement.contains(y.f.el)) && !others.some((f) => box.parentElement.contains(f.el))) box = box.parentElement;
+        const cells = [], seen = { month: 0, year: 0 };
+        for (const y of all) if (box.contains(y.f.el)) {
+          let k = y.key; // "Month" and "Year" alone: the first pair is the start, the second the end
+          const unit = !k && y.f.label.match(/^\W*(month|year)\b/i)?.[1].toLowerCase();
+          if (unit) k = ["start", "end"][seen[unit]++] + (unit === "month" ? "Month" : "Year");
+          if (["location", "city"].includes(k)) k = part === "job" ? "jobLocation" : null;
+          if (part === "edu" && k === "jobDescription") k = "none"; // yours to write
+          if (k && !/undefined/.test(k)) cells.push({ f: y.f, key: k });
+        }
+        return { part, box, cells };
+      }).filter((r) => r.cells.some((c) => /^(start|end)|^jobDescription$/.test(c.key)));
+      for (const r of rows) {
+        const v = (k) => { const c = r.cells.find((x) => x.key === k); return c ? current(c.f) : ""; }, name = r.cells.find((c) => c.key === H.name), title = v(H.probe);
+        r.title = v(H.name) || title || v("jobDescription").slice(0, 40);
+        const i = list.findIndex((e, n) => !taken.has(n) && (v(H.name) ? like(v(H.name), H.of(e)[0]) : like(title, H.of(e)[1])));
+        if (i >= 0) { r.is = "mine"; r.n = i; taken.add(i); }
+        else if (!["jobTitle", "company", "school", "degree", "field", "jobDescription"].some(v)) r.is = "blank";
+        else r.is = r.cells.some((c) => edited.has(c.f.el)) || (name && ours.has(name.f.el)) ? "yours" : "odd"; // you typed in it, or I did
+      }
+      for (const r of rows) if (r.is === "blank") { const i = list.findIndex((_, n) => !taken.has(n)); r.n = i < 0 ? list.length : i; if (i >= 0) taken.add(i); }
+      out.push(...rows);
+    }
+    return out;
+  }
+  // Skills listed one by one beside their box, each with its own ×.
+  function skillTags(el) {
+    let box = el;
+    const near = (x) => [...x.querySelectorAll("button,a,[role=button]")].filter((b) => visible(b) && /^[×✕✖x]$/i.test(b.textContent.trim()) && !b.closest("[role=dialog],.modal"));
+    for (let i = 0; i < 8 && box.parentElement && box.parentElement !== document.body && near(box).length < 1; i++) box = box.parentElement;
+    if (fields.some((f) => f.el !== el && box.contains(f.el) && !/skill/i.test(f.label) && !f.el.closest("li") && ["firstName", "email", "jobTitle", "school"].includes(M.classify(f.label)?.key))) return [];
+    const all = near(box);
+    return all.map((b) => {
+      let x = b.parentElement;
+      while (x.parentElement && x !== box && !text(x).replace(/[×✕✖]/g, "").replace(/skill level/i, "").trim()) x = x.parentElement;
+      return all.some((y) => y !== b && x.contains(y)) ? null : { b, name: text(x).replace(/[×✕✖]/g, "").replace(/skill level.*$/i, "").trim() };
+    }).filter((t) => t?.name && t.name.length < 60);
+  }
+  const plainWord = (s) => M.norm(s).replace(/[^\p{L}\p{N}+#]/gu, "").replace(/s$/, "");
+  // The site guessed these from the file, and your details don't have them.
+  function oddSkills() {
+    const f = fields.find((x) => x.key === "skills" && x.kind === "text" && x.el.isConnected), know = String(profile.basics?.skills || "").split(/[,;\n()/]/).map(plainWord).filter(Boolean);
+    if (!f || !know.length) return [];
+    return skillTags(f.el).filter((t) => { const n = plainWord(t.name); return !know.some((k) => k === n || (n.length > 3 && k.includes(n)) || (k.length > 3 && n.includes(k))); });
+  }
+  // Only because you pressed its button, and only the ones you were shown.
+  async function dropSkills(names) {
+    for (const name of names) {
+      const t = oddSkills().find((x) => x.name === name), n = t && skillTags(fields.find((x) => x.key === "skills").el).length;
+      if (!t) continue;
+      press(t.b);
+      if (!(await until(() => { const f = fields.find((x) => x.key === "skills"); return !f.el.isConnected || skillTags(f.el).length < n; }, 2000))) return draw(`The page kept ${name}. Remove the rest there with their × buttons.`);
+    }
+    draw("Those skills are off the form.");
+  }
+  let odd = [], ours = new WeakSet();
+  const oddLine = (part) => { const rows = odd.filter((r) => r.part === part); return rows.length ? `${rows.length} ${HISTORY[part].word} ${rows.length > 1 ? "entries that aren't" : "entry that isn't"} in your details` : ""; };
+  const oddParts = () => Object.keys(HISTORY).filter(oddLine);
+  // The site's own Remove button inside one entry, never one that is a link to another page or about a file.
+  const removeIn = (box) => [...box.querySelectorAll("*")].find((b) => {
+    if (!(b.matches("button,a,[role=button],input[type=button]") || /-BUTTON$/.test(b.tagName)) || !visible(b) || (b.tagName === "A" && /^https?:/i.test(b.getAttribute("href") || ""))) return false;
+    const said = [b.textContent, b.value, b.getAttribute("aria-label"), b.title].map((x) => (x || "").trim()).filter(Boolean).join(" "), marks = [b, ...b.querySelectorAll("*")].map((x) => `${x.getAttribute("class") || ""} ${x.getAttribute("data-automation") || ""} ${x.id}`).join(" ");
+    return !/resume|file|document|attachment|account|profile/i.test(said) && (/\b(remove|delete|supprimer)\b/i.test(said) || (!/[\p{L}]{2}/u.test(said) && /remove|delete|trash/i.test(marks)));
+  });
+  // Only because you pressed its button: your own jobs go in, and entries that aren't yours are removed with the site's own button.
+  async function useMine(part) {
+    const H = HISTORY[part], rows = () => historyRows(scan()).filter((r) => r.part === part), had = new Set(rows().filter((r) => r.is === "mine").map((r) => r.n));
+    const room = H.mine().length - had.size;
+    let stuck = 0;
+    for (let guard = 0; guard < 40; guard++) {
+      const odds = rows().filter((r) => r.is === "odd"), total = rows().length;
+      if (odds.length <= Math.max(0, room - rows().filter((r) => r.is === "blank").length)) break;
+      const b = removeIn(odds.at(-1).box), before = new Set([...document.querySelectorAll("[role=dialog],[role=alertdialog],.modal")].filter(visible));
+      if (!b) { stuck = odds.length; break; }
+      press(b);
+      const asked = () => [...document.querySelectorAll("[role=dialog],[role=alertdialog],.modal")].find((d) => visible(d) && !before.has(d) && /remove|delete/i.test(d.textContent));
+      await until(() => rows().length < total || asked(), 3000);
+      const yes = rows().length === total && asked() && [...asked().querySelectorAll("button,[role=button]")].find((x) => visible(x) && /^(yes|ok|remove|delete|yes, (remove|delete))$/i.test(x.textContent.trim()));
+      if (yes) press(yes);
+      if (!(await until(() => rows().length < total, 3000))) { stuck = odds.length; break; }
+      await quiet(80, 300);
+    }
+    // What is left is written over with your own, whole entries only, so nothing of the site's stays behind in one.
+    const now = rows(), free = H.mine().map((_, i) => i).filter((i) => !now.some((r) => r.n === i));
+    for (const r of now.filter((x) => x.is === "odd")) {
+      if (!free.length) break;
+      const n = free.shift();
+      for (const c of r.cells) {
+        const ans = M.answer({ key: c.key }, profile, { n, section: part, label: c.f.label });
+        if (!ans.why && (await fillOne(c.f, ans, c.key).catch(() => false)) === true) { ours.add(c.f.el); continue; }
+        if (c.f.kind === "text") type(c.f.el, "");
+        else if (c.f.kind === "select") { c.f.el.selectedIndex = [...c.f.el.options].findIndex((o) => !o.value || noSelection(o.text)); fire(c.f.el, "input", "change"); }
+      }
+    }
+    await run("again");
+    const left = odd.filter((r) => r.part === part).length;
+    draw(!left ? `Your ${H.word} is in. Check it before you submit.` : stuck ? `I couldn't find this site's Delete button. Delete ${left > 1 ? `the ${left} entries` : "the entry"} on the page yourself, then press Fill again.` : `${left} still to remove on the page.`);
+  }
+
   async function finish(usable, mine, attached, gave) {
-    const count = {}, entries = {}, at = [scrollX, scrollY];
+    const count = {}, entries = {}, at = [scrollX, scrollY], placed = new Map();
+    for (const el of mine) ours.add(el);
+    const history = historyRows(usable);
+    odd = history.filter((r) => r.is === "odd");
+    for (const r of history) for (const c of r.cells) placed.set(c.f.el, { ...r, key: c.key });
     let section = null;
     const about = auto || (usable.some((f) => ["auth", "sponsor", "authNoSponsor"].includes(M.classify(f.label)?.key)) && (await jobHere())) || {};
     for (const f of usable) {
       const { el } = f;
       if (!el.isConnected) continue;
-      const hit = M.classify(f.label, { name: el.name, id: el.id, type: el.type, autocomplete: el.autocomplete });
+      const row = placed.get(el), hit = row ? (row.key === "none" ? null : { key: row.key }) : M.classify(f.label, { name: el.name, id: el.id, type: el.type, autocomplete: el.autocomplete });
       f.key = hit?.key;
-      const around = WHAT.includes(f.key) ? sectionOf(el) : {}, part = partOf(el) || around.part;
+      const around = !row && WHAT.includes(f.key) ? sectionOf(el) : {}, part = row?.part || partOf(el) || around.part;
       if (part) section = part;
       if (part === "edu" && f.key === "country") f.key = hit.key = "schoolCountry"; // where the school is, not where you live
       const elsewhere = around.aside ? `This part is about ${around.aside.replace(/\s*[*✱]\s*/g, "").toLowerCase()}, so I left it` : part && PLACE.includes(f.key) && !(part === "job" && ["location", "city"].includes(f.key)) ? `This asks where the ${part === "edu" ? "school" : "job"} was` : "";
@@ -682,21 +805,24 @@ globalThis.__jobFormFiller ??= (() => {
       // Each numbered entry on the page is one job or school, whichever of its boxes are showing.
       const entry = part && entryOf(el);
       if (entry) { const seen = (entries[part] ??= []); if (!seen.includes(entry)) seen.push(entry); n = seen.indexOf(entry); }
+      if (row?.n !== undefined) n = row.n;
       if (["prompt", "date"].includes(f.kind) ? !visible(fieldBox(el)) : ["text", "select", "combo"].includes(f.kind) && !visible(el)) { f.state = "gone"; continue; } // an earlier answer hid this one
       f.was = current(f);
+      if (row && ["odd", "yours"].includes(row.is)) { f.state = ours.has(el) ? "filled" : "had"; continue; } // never half yours and half the site's
       const more = f.key === "skills" && f.kind === "prompt" && f.was; // some skills are in: add the ones that aren't
       if (edited.has(el) || (f.was && !more)) { f.state = mine.has(el) ? "filled" : "had"; continue; }
       if (f.key === "secret") { f.state = "needs"; f.why = "Private, so always left for you"; continue; }
       if (mayAgree(f)) { f.key = "promise"; const r = await agreeTo(f); f.state = r === true ? "filled" : "needs"; f.why = r === true ? "" : r; continue; }
-      if (f.key === "promise" || (f.kind === "tick" && f.key !== "currentJob")) { f.state = f.required || f.key === "promise" ? "needs" : "optional"; f.why = "Yours to read and agree to"; continue; }
-      if (hit?.key === "currentJob" && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
+      if (f.key === "promise" || (f.kind === "tick" && !["currentJob", "relocate"].includes(f.key))) { f.state = f.required || f.key === "promise" ? "needs" : "optional"; f.why = "Yours to read and agree to"; continue; }
+      if (["currentJob", "relocate"].includes(hit?.key) && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
+      if (f.key === "skills" && f.kind === "text" && skillTags(el).length) { f.state = "had"; continue; } // it takes one skill at a time, and has some
       if (elsewhere) { f.state = f.required ? "needs" : "optional"; f.why = elsewhere; continue; }
       const past = M.findSaved(f.label, saved);
       const ans = past ? { value: past.a } : hit ? M.answer(hit, profile, { n, section, label: f.label, source: about.source, country: about.country, places: about.places, heading: f.key === "prefLocations" ? heading() : "", title: `${document.title} ${location.hostname} ${location.pathname}` }) : { why: "No saved answer for this question" };
       if (more && !ans.list) { f.state = "had"; continue; }
       if (ans.why) { f.state = f.required ? "needs" : "optional"; f.why = ans.why; continue; }
       let r;
-      try { r = await fillOne(f, ans, past ? null : f.key); } catch (e) { r = "Couldn't fill this one"; console.warn("Job Form Filler:", f.label, e); }
+      try { r = await fillOne(f, ans, past ? null : f.key); if (r === true) ours.add(el); } catch (e) { r = "Couldn't fill this one"; console.warn("Job Form Filler:", f.label, e); }
       if (r === true || more) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; f.tried = !/^(No option clearly|Left for you|Needs an? |Your answer is longer)/.test(r); }
     }
     if (!edited.has(document.activeElement)) document.activeElement?.blur?.();
@@ -730,7 +856,7 @@ globalThis.__jobFormFiller ??= (() => {
   function summary() {
     const waiting = fields.filter((f) => f.state === "needs" && f.el.isConnected && !(["secret", "promise"].includes(f.key) ? f.kind === "tick" && f.el.checked : current(f)));
     const files = fields.filter((f) => f.kind === "file" && f.required && f.el.isConnected && !holds(f) && !(isResumeField(f) && holdsFile()));
-    return { fields: fields.length, filled: fields.filter((f) => f.state === "filled").length, needs: [...waiting, ...files].map(plain),
+    return { fields: fields.length, filled: fields.filter((f) => f.state === "filled").length, needs: [...oddParts().map(oddLine), ...[...waiting, ...files].map(plain)],
       attachedDoc: inside?.x?.doc && inside.files.some((f) => f.parts.includes("resume") && onPage(f.name)) ? inside.x.doc : null,
       resumeBox: fields.some(isResumeField), resumeOn: !!holdsFile(), extras: extras(), leftover: leftover(), short, agreed: agreed().map(plain), page: pageName(), covered: document.hidden,
       // For the record of each form: the questions and why they were left, never an answer.
@@ -868,7 +994,7 @@ globalThis.__jobFormFiller ??= (() => {
   }
 
   const onPage = (name) => scan().some((f) => f.kind === "file" && (f.slot ? slotFile(f) === name : [...(f.el.files || [])].some((y) => y.name === name))) ||
-    [...document.querySelectorAll("[data-automation-id=file-upload-item]")].some((e) => e.innerText.includes(name));
+    [...document.querySelectorAll("[data-automation-id=file-upload-item]")].some((e) => e.innerText.includes(name)) || (readsFile() && document.body.innerText.includes(name)); // it empties its box, and says which file it read
   // Several files in one box, as if you had picked them together. Returns the names the page didn't take.
   async function putSeveral(files) {
     const give = (list) => { const f = boxFor("resume"); if (!f) return; const dt = new DataTransfer(); for (const x of list) dt.items.add(new File([bytesOf(x)], x.name, { type: x.type || "application/pdf" })); f.el.files = dt.files; fire(f.el, "input", "change"); };
@@ -917,7 +1043,8 @@ globalThis.__jobFormFiller ??= (() => {
   // One PDF when the posting wants one. Otherwise each paper goes in its own box, and any without a box joins the resume.
   function split(p) {
     const asked = ["letter", "transcript"].filter((k) => p.asks[k]), own = p.asks.one ? [] : asked.filter((k) => boxFor(k));
-    return { own, joined: ["letter", "resume", "transcript"].filter((k) => k === "resume" || (asked.includes(k) && !own.includes(k))) };
+    const alone = !p.asks.one && !boxFor("resume")?.el.multiple && readsFile() ? asked.filter((k) => !own.includes(k)) : []; // it would read them as jobs
+    return { own, alone, joined: ["letter", "resume", "transcript"].filter((k) => k === "resume" || (asked.includes(k) && !own.includes(k) && !alone.includes(k))) };
   }
   async function attachAll(x) {
     const stop = (why) => { short = why; return why; };
@@ -925,7 +1052,7 @@ globalThis.__jobFormFiller ??= (() => {
     const wrong = await ready(x);
     if (wrong) { stop(wrong); return auto ? `${wrong} ${await attach(x)}` : wrong; } // an apply run still adds the resume, and stops for you
     try {
-      const { own, joined } = split(x.papers), apart = joined.length > 1 && !x.papers.asks.one && boxFor("resume").el.multiple; // a box that takes several files gets each paper on its own
+      const { own, joined, alone } = split(x.papers), apart = joined.length > 1 && !x.papers.asks.one && boxFor("resume").el.multiple; // a box that takes several files gets each paper on its own
       const nameOf = (parts) => (parts.length > 1 ? x.papers.name : parts[0] === "resume" ? x.name : parts[0] === "letter" ? x.papers.letter.name : "Transcript.pdf");
       const here = inside && inside.x.doc === x.doc ? inside.files.filter((f) => onPage(f.name)) : [], has = (k) => here.some((f) => f.parts.includes(k)); // never the same paper twice
       const plan = [...(apart ? ["resume", ...joined.filter((k) => k !== "resume")].map((k) => [k]) : [joined]).map((parts) => ["resume", parts]), ...own.map((k) => [k, [k]])].filter(([, parts]) => !parts.every(has));
@@ -947,6 +1074,7 @@ globalThis.__jobFormFiller ??= (() => {
       if (went.length) inside = { x, files: [...here, ...went.map((f) => ({ name: f.file.name, parts: f.parts }))] };
       const one = went.find((f) => f.parts.length > 1);
       if (one) said.push(`That one PDF holds your ${one.parts.map(paperName).join(", ")}.`);
+      if (alone.length) said.push(stop(`This site turns the uploaded file into your work history, so I put in only your resume. The posting also asks for your ${alone.map(paperName).join(" and ")}: download ${alone.length > 1 ? "them" : "it"} from my panel and look for a place for other documents.`));
       if (x.papers.asks.letter) said.push("Read the cover letter before you submit.");
       return afterUpload(said.join(" "));
     } catch (e) { return stop(e.message); }
@@ -1223,9 +1351,16 @@ globalThis.__jobFormFiller ??= (() => {
     const filled = fields.filter((f) => f.state === "filled").length, needs = fields.filter((f) => f.state === "needs"), opt = fields.filter((f) => f.state === "optional" && f.label);
     const list = (fs) => h("ul", {}, ...fs.map((f) => h("li", {}, h("button", { onclick: () => { f.el.scrollIntoView({ block: "center", behavior: "smooth" }); f.els[0].focus({ preventScroll: true }); } }, (f.label || "Unlabelled field").replace(/\s*[*✱]\s*/g, " ").slice(0, 90), h("small", { textContent: f.why || "" })))));
     const go = auto && h("button", { className: "b go", textContent: needs.length ? "Save my answers and continue" : "Continue", onclick: async () => { await remember(); chrome.runtime.sendMessage({ type: "continue" }); } });
-    const kids = [head(`Filled ${filled}, ${needs.length} left for you`), h("p", { textContent: "Check everything before you submit. I never submit for you." })];
+    const parts = oddParts(), kids = [head(`Filled ${filled}, ${needs.length + parts.length} left for you`), h("p", { textContent: "Check everything before you submit. I never submit for you." })];
     if (auto) kids.push(h("p", { textContent: auto.last ? "This is the last page. Read it through, then press the site's own Submit button." : "Fill in what's listed, then continue. I'll go to the next page." }), ...(auto.last ? [] : [go]));
     else kids.push(...finder()); // on a page you opened yourself, picking the resume comes first
+    for (const part of parts) {
+      const rows = odd.filter((r) => r.part === part), n = HISTORY[part].mine().length;
+      kids.push(h("h3", { textContent: oddLine(part) }), h("p", { textContent: "The site probably wrote these from an uploaded file. I left them alone." }), h("ul", {}, ...rows.slice(0, 6).map((r) => h("li", {}, h("button", { onclick: () => r.box.scrollIntoView({ block: "center", behavior: "smooth" }) }, r.title.slice(0, 70))))), ...(rows.length > 6 ? [h("small", { textContent: `and ${rows.length - 6} more` })] : []),
+        h("div", { className: "row tight" }, h("button", { className: "b go", textContent: n ? `Remove ${rows.length > 1 ? "these" : "this"} and use my details` : `Remove ${rows.length > 1 ? "these" : "this"}`, onclick: async (e) => { e.currentTarget.disabled = true; e.currentTarget.textContent = "Working…"; await useMine(part).catch((x) => draw(x.message)); } })));
+    }
+    const guessed = oddSkills().map((t) => t.name);
+    if (guessed.length) kids.push(h("h3", { textContent: `${guessed.length} skill${guessed.length > 1 ? "s" : ""} not in your details` }), h("p", { textContent: `The site lists ${guessed.join(", ")}. Keep only what is true.` }), h("div", { className: "row tight" }, h("button", { className: "b", textContent: guessed.length > 1 ? "Remove these skills" : "Remove this skill", onclick: async (e) => { e.currentTarget.disabled = true; await dropSkills(guessed).catch((x) => draw(x.message)); } })));
     if (needs.length) kids.push(h("h3", { textContent: "Needs you" }), list(needs));
     if (agreed().length) kids.push(h("h3", { textContent: "Agreed to for you. Read before you submit" }), list(agreed().map((f) => ({ ...f, why: "Untick it if you don't agree" }))));
     const noted = fields.filter((f) => f.note && f.state === "filled").map((f) => ({ ...f, why: f.note }));

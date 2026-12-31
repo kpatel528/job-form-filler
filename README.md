@@ -19,6 +19,8 @@ To see the guide again, right-click the extension's icon and choose **How to use
 4. After answering the orange ones, press **Remember my answers** to reuse them on later forms.
 5. Check everything and submit it yourself. On forms with several pages, click the icon on each page.
 
+Some sites (UltiPro, for example) read the uploaded file and write jobs, schools and skills into the form themselves. There only the resume goes in, unless the posting asks for one PDF, because a transcript would be read as jobs. If a form already has entries that aren't in your details, the panel lists them and offers to remove them and use your details. Nothing is removed until you press that.
+
 ## Website and Mac pairing
 
 Connect the website first. Under My details choose Pair Mac and supply the same current extension key for the Mac writer connected to the same database. Both copies of Job Radar need the updated API. Pairing is optional: a description you paste while only the website is connected is handed to your Mac, which writes the resume while this page waits. The extension only taps http://127.0.0.1:8765 for that and sends it no key. The website still supplies the queue and existing PDFs. A job waiting for a writer can be retried later.
