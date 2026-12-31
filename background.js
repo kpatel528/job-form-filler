@@ -127,8 +127,8 @@ async function fillTab(tab) {
     if (!frame?.documentId || frame.url !== tab.url) return notice(tab.id, "Page changed. Try again.");
     const target = { tabId: tab.id, documentIds: [frame.documentId] };
     await chrome.scripting.executeScript({ target, files: FILES });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["lib/page.js"] }); // also reads the job's description for the panel
     if (profile.cookies !== false) {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["lib/page.js"] });
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.__jrPage?.noCookies() });
     }
     if (canSignIn(tab.url) && (await signInPage(tab.id))) return;

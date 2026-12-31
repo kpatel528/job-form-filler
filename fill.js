@@ -774,9 +774,10 @@ globalThis.__jobFormFiller ??= (() => {
     const kept = resumes.filter((x) => !built.some((y) => (x.doc && y.id === x.doc) || (x.job && String(y.job) === String(x.job)))), all = [...kept, ...built.map((y) => ({ name: y.name, type: "application/pdf", doc: y.id, company: y.company, title: y.title, at: y.at, ref: y.ref, job: y.job_id, about: y.about, label: [y.company, y.title].filter(Boolean).join(", ") }))];
     const page = `${document.title} ${location.hostname} ${location.pathname} ${[...document.querySelectorAll("h1,h2")].slice(0, 4).map((e) => e.textContent).join(" ")}`;
     const whole = (document.body.innerText || "").slice(0, 60000);
+    const here = (x) => !!hereJob && x.job === hereJob.id; // built for the job your apply list opened in this tab
     const own = (x) => !!x.doc && x.doc === auto?.resume?.doc; // the one this run is using is for this job, whatever the page says
     if (auto?.papers) for (const x of all.filter(own)) Object.assign(x, { papers: auto.papers, looked: true });
-    resumes = all.map((x, i) => [own(x) ? 3 : M.fitsPage(x, page, whole), i, Object.assign(x, { here: false })]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([fit, , x]) => Object.assign(x, { here: fit > 0, fit }));
+    resumes = all.map((x, i) => [own(x) || here(x) ? 3 : M.fitsPage(x, page, whole), i, Object.assign(x, { here: false })]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([fit, , x]) => Object.assign(x, { here: fit > 0, fit }));
   }
   // Brings the file over from Job Radar when it isn't in this browser yet. Returns what went wrong, or nothing.
   async function fetchFile(x) {
@@ -1049,7 +1050,7 @@ globalThis.__jobFormFiller ??= (() => {
     h2{font-weight:650;font-size:16px;margin:0}p{margin:6px 0}
     h3{font-weight:650;margin:14px 0 4px}ul{list-style:none;margin:0;padding:0}li button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid #e4e2dc;padding:7px 2px;cursor:pointer;color:inherit}
     .it{border-top:1px solid #e4e2dc;padding:7px 2px;overflow-wrap:anywhere}li button:hover{background:#f5f3ee}small{display:block;color:#66645e;font-size:12px}.b{border:1px solid #8b8981;background:#fff;color:inherit;border-radius:4px;padding:6px 10px;cursor:pointer}.go{background:#1f6b45;color:#fff;border-color:#1f6b45}.x{border:0;background:none;font-size:18px;line-height:1;width:26px;height:24px;padding:0;border-radius:4px;cursor:pointer;color:inherit}.x:hover{background:#f0eee8}
-    .tight{margin-top:5px}li .tight button{display:inline-block;width:auto;border:1px solid #8b8981;padding:4px 10px}input{width:100%;padding:7px 8px;margin-bottom:4px;background:#fff;color:inherit;border:1px solid #8b8981;border-radius:4px}.row{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}button:disabled{opacity:.5}button:focus-visible,input:focus-visible{outline:2px solid #1d5fbf;outline-offset:1px}`;
+    .tight{margin-top:5px}li .tight button{display:inline-block;width:auto;border:1px solid #8b8981;padding:4px 10px}input{width:100%;padding:7px 8px;margin-bottom:4px;background:#fff;color:inherit;border:1px solid #8b8981;border-radius:4px}textarea{width:100%;min-height:110px;padding:7px 8px;background:#fff;color:inherit;border:1px solid #8b8981;border-radius:4px;resize:vertical}progress{appearance:none;display:block;width:100%;height:8px;margin:8px 0;border:0;border-radius:4px;overflow:hidden;background:#e4e2dc}progress::-webkit-progress-bar{background:#e4e2dc}progress::-webkit-progress-value{background:#1f6b45}[hidden]{display:none!important}.row{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}button:disabled{opacity:.5}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #1d5fbf;outline-offset:1px}`;
   // Where the panel sits, measured from the nearer side of the window. It is remembered, and always kept on screen.
   const framed = window !== window.top, START = { side: "r", x: 16, y: 16, w: 310, h: null }, GAP = 8, SMALL = { w: 220, h: 120 }; // h null: as tall as its content
   let where = { ...START }, asked = false, small = false, box = null;
@@ -1125,6 +1126,50 @@ globalThis.__jobFormFiller ??= (() => {
 
   // Find any resume you have, by company, job title or file name. Before you type, it shows the ones for this page's company.
   let othersOpen = false, live = null; // the list on screen now: a redraw replaces it while a file is still on its way
+  // No resume for this job yet: paste its description (or keep the one read from this page), and watch it being made. Your apply list
+  // does the work, and only for the job it opened in this tab.
+  let hereJob = null, maker = null, asksHere = false;
+  function makeBox() {
+    if (maker) return maker;
+    const text = h("textarea", { ariaLabel: "Job description", placeholder: "Paste the job description here" }), bar = h("progress", { max: 100, value: 0, ariaLabel: "Progress of your resume" }), said = h("p"), from = h("small"), name = h("p");
+    said.setAttribute("role", "status");
+    const go = h("button", { className: "b go", textContent: "Build resume", onclick: async () => {
+      if (text.value.trim().length < 300) { said.textContent = "That's too short to build a resume from. Paste the whole description."; return; }
+      go.disabled = true; said.textContent = "Starting…";
+      const r = await ask({ type: "build", jd: text.value });
+      if (!r?.id) { go.disabled = false; said.textContent = r?.error || "Keep the apply list open, then try again."; return; }
+      maker.show(r); watchJob();
+    } });
+    let read = "";
+    try { const p = globalThis.__jrPage?.look(); if (p && !p.form && p.jd?.length >= 600) read = p.jd; } catch { /* you can paste it */ }
+    text.value = read; from.textContent = read ? "I copied this from the page. Check that it's the job's description." : "I couldn't read a description on this page. Copy it from the posting and paste it above.";
+    const el = h("div", { hidden: true }, h("h3", { textContent: "No resume for this job yet" }), name, text, from, h("div", { className: "row tight" }, go), bar, said);
+    return (maker = { el, show(j) {
+      el.hidden = !j?.id || (j.built && !maker.used);
+      if (el.hidden) return;
+      name.textContent = `${j.title}, ${j.company}`;
+      if (j.busy) maker.used = true;
+      el.firstChild.textContent = j.built ? "Your resume is ready" : j.busy ? "Making your resume" : "No resume for this job yet";
+      for (const x of [text, from, go.parentNode]) x.hidden = !!(j.busy || j.built);
+      go.disabled = !!j.busy; bar.hidden = !(j.busy || j.built); bar.value = j.built ? 100 : j.pct;
+      said.textContent = j.built ? "It's in the list below." : j.busy || maker.used ? j.note : "";
+    } });
+  }
+  async function watchJob() {
+    if (asksHere) return;
+    asksHere = true;
+    try {
+      for (let was = hereJob?.built; ;) {
+        const r = await ask({ type: "jobhere" });
+        if (!r?.id) { if (maker?.used) { maker.show({ ...hereJob, busy: false, note: r?.error || "I lost touch with the apply list. Open it to see how this is going." }); } return; }
+        hereJob = r; makeBox().show(r);
+        if (r.built && was === false) { await listBuilt().catch(() => {}); live?.show(); live?.learn(); }
+        was = r.built;
+        if (!r.busy || !panel?.isConnected) return;
+        await wait(1500);
+      }
+    } finally { asksHere = false; }
+  }
   function finder() {
     const box = scan().some(isResumeField), out = h("ul"), note = h("small"), said = h("p");
     const find = h("input", { type: "search", value: typed, placeholder: "Company, job title or file name", ariaLabel: "Search your resumes", autocomplete: "off" });
@@ -1164,12 +1209,13 @@ globalThis.__jobFormFiller ??= (() => {
         + (listError ? ` The list from Job Radar is missing: ${listError}` : "");
     };
     find.oninput = show;
-    live = { said, show };
+    live = { said, show, learn };
     if (!listed && !asking) asking = listBuilt().catch((e) => { listError = e.message; }).finally(() => { asking = null; });
     asking?.then(() => { show(); learn(); });
     show();
     if (listed) learn();
-    return [h("h3", { textContent: "Resume" }), find, note, out, said, h("small", { textContent: box ? `Attach may send the file to ${location.hostname} straight away.` : "I can't see a resume box on this page. Download the file and add it yourself, or press the icon again once the box shows." })];
+    watchJob();
+    return [makeBox().el, h("h3", { textContent: "Resume" }), find, note, out, said, h("small", { textContent: box ? `Attach may send the file to ${location.hostname} straight away.` : "I can't see a resume box on this page. Download the file and add it yourself, or press the icon again once the box shows." })];
   }
 
   function draw(message = "") {

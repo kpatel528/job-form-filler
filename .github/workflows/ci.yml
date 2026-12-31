@@ -24,6 +24,7 @@ jobs:
           node tests/browser_queue.cjs
           node tests/browser_asked.cjs
           node tests/browser_papers.cjs
+          node tests/browser_describe.cjs
           node tests/browser_forms.cjs
           node tests/browser_sections.cjs
           node tests/browser_large.cjs

@@ -2,8 +2,9 @@
 // It can press Apply and Next (lib/page.js). It can sign in on a few known application systems
 // (lib/signin.js). It has no code that presses Submit or Create Account, or that gets past a CAPTCHA.
 import { LOCAL, api, radar, letterFor, toBase64, viaMac, writeApi } from "./lib/radar.js";
-import { canSignIn, countryOf, isBoard, isWeb, otherJob, siteOf } from "./lib/sites.js";
+import { canSignIn, countryOf, isBanned, isBoard, isWeb, otherJob, siteOf } from "./lib/sites.js";
 import { GROUPS, age, group, hoursIn, inOrder, within as postedWithin } from "./lib/when.js";
+import { fromForm } from "./lib/guard.js";
 import { inLineOrder, limit, nextJob, nextUp, room } from "./lib/line.js";
 
 const $ = (s) => document.querySelector(s);
@@ -143,7 +144,7 @@ function mustBeOurs(j, tab) {
       j.redirect = url;
       throw stopped("Check this new employer address before continuing: " + siteOf(url));
     }
-    j.checkUrl = url;
+    j.checkUrl = url; j.redirect = null;
     return;
   } j.strayed = true; letGo(j); throw stopped(gone(j)); }
 // Done with this job's tab: stop following it, but leave it open. Only you close tabs.
@@ -233,7 +234,7 @@ function calmFor(p, g, was, quietNet) {
 // Waits until the page has loaded and stopped changing. `from`: the page it must have moved on from. `was`: the boxes that page had.
 async function settled(j, from = "", was = "", ms = 45000) {
   const now = () => performance.now(), end = now() + ms;
-  let last = null, sig = null, since = 0, net = 0, netAt = 0, p = null;
+  let last = null, sig = null, since = 0, net = 0, netAt = 0, p = null, away = "", awayAt = 0;
   while (now() < end) {
     await sleep(120);
     if (!j.tab) throw stopped("You closed its tab");
@@ -251,7 +252,12 @@ async function settled(j, from = "", was = "", ms = 45000) {
       }
       if (now() - since >= calmFor(p, g, was, now() - netAt > 400)) return p;
     } catch (e) {
-      if (e.over) throw e;
+      if (e.over || (e.needs && !j.redirect)) throw e;
+      if (e.needs) { // it forwards to another site. A link may pass through several, so you're asked about the one where it comes to rest.
+        const at = siteOf(j.redirect), t = await chrome.tabs.get(j.tab).catch(() => null);
+        if (at !== away || t?.status !== "complete") { away = at; awayAt = now(); }
+        if (now() - awayAt > 1500 || now() > end - 500) throw e;
+      }
       if (/error page/i.test(e.message)) throw broken("The site didn't open");
       if (/permission|cannot access/i.test(e.message)) throw stopped("The browser doesn't let me read this site");
       if (/stopped responding/.test(e.message)) throw e;
@@ -277,12 +283,12 @@ async function getResume(j, jd) {
   return (j.making ??= makeResume(j, jd).finally(() => { j.making = null; }));
 }
 // The website can't write with your ChatGPT plan, so it hands the job to your Mac. This waits for it, as long as the Mac is at work.
-const macFor = (j) => ({ sleep, say: (text) => say(j, text), tick: () => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); } });
+const macFor = (j) => ({ sleep, say: (text, state) => { if (state === "building") step(j, 40, 85, 75); else step(j, 35, 40, 20); say(j, text); }, tick: () => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); } });
 async function makeResume(j, jd) {
   const text = [j.jd, jd].filter(Boolean).sort((a, b) => b.length - a.length)[0] || "";
   const get = () => (hasResume(j) ? api : writeApi)("resume", { job_id: j.id, jd: jd === EARLY ? j.jd || "" : text.slice(0, 30000) });
-  if (jd !== EARLY) say(j, hasResume(j) ? "Getting its resume" : "Waiting for its resume to be built");
-  const r = hasResume(j) ? await get() : await build(() => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); say(j, "Building the resume. This can take a minute or two."); return get().catch((e) => { if (!e.waiting) throw e; return viaMac(j.id, e, macFor(j)).then(get); }); });
+  if (jd !== EARLY) { step(j, 30); say(j, hasResume(j) ? "Getting its resume" : "Waiting for its resume to be built"); }
+  const r = hasResume(j) ? await get() : await build(() => { if (j.over) throw OVER(); if (run.stop && !j.mine) throw stopped(run.why); step(j, 32, 80, 75); say(j, "Building the resume. This can take a minute or two."); return get().catch((e) => { if (!e.waiting) throw e; return viaMac(j.id, e, macFor(j)).then(get); }); });
   run.cost += r.cost || 0;
   const file = { name: r.name, type: "application/pdf", data: toBase64(await api(`resume/${r.pdf_doc_id}`, null, { raw: true })), job: j.id, doc: r.pdf_doc_id, label: `${j.company}, ${j.title}` };
   // Keep personal uploads. Built documents are fetched by ID, never copied into the persistent cache.
@@ -300,6 +306,19 @@ async function makeResume(j, jd) {
 // ---------- one job ----------
 const count = (...s) => [...jobs.values()].filter((j) => s.includes(j.state)).length;
 const tally = () => { if (run.on && !run.stop && count("working")) $("#now").textContent = [`${count("working")} being filled`, line().length ? `${line().length} waiting for you` : ""].filter(Boolean).join(", "); };
+// How far a job is, for its progress bar. A step with an unknown length moves towards `to` over about `secs`, and never gets there by itself.
+const pct = (j) => { const a = j.at; return a ? Math.round(a.from + (a.to - a.from) * (1 - Math.exp((-2 * (Date.now() - a.since)) / (a.secs * 1000 || 1)))) : 0; };
+function step(j, from, to = from, secs = 0) {
+  if (j.at?.to === to) return;
+  j.at = { from: Math.max(from, pct(j)), to: Math.max(to, pct(j)), secs, since: Date.now(), began: j.at?.began || Date.now() };
+}
+function meter(j) {
+  j.meter ??= h("span", { className: "meter" }, h("progress", { max: 100, ariaLabel: `Progress for ${j.title}, ${j.company}` }), h("small"));
+  const [bar, text] = j.meter.children, s = Math.round((Date.now() - (j.at?.began || Date.now())) / 1000);
+  bar.value = pct(j); text.textContent = `${pct(j)}%${s > 4 ? ` · ${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}` : ""}`;
+  return j.meter;
+}
+setInterval(() => { for (const j of jobs.values()) if (j.state === "working") meter(j); }, 1000);
 const say = (j, text) => { j.note = text; if (!run.on) $("#now").textContent = `${j.company}: ${text}`; draw(); };
 const saves = limit(1);
 async function resend() {
@@ -353,6 +372,7 @@ async function record(j, state, note = "", log = true) {
 // It looks closed, or it didn't open. That's a guess, and only you take a job off the list: it stays in line with the reason on it.
 const LOOKED = "Looked closed: ", doubtOf = (r) => (r.state === "error" ? `Didn't open last time: ${r.note || "no reason given"}` : r.state === "needs" && r.note?.startsWith(LOOKED) ? r.note : "");
 async function unsure(j, state, note) {
+  j.left = j.tab;
   letGo(j);
   Object.assign(j, { state, note, ran: "unsure", pick: false, reached: false, passed: false, read: "", doubt: doubtOf({ state, note }) });
   await keep(j);
@@ -379,7 +399,7 @@ async function park(j, why, look = false) {
 // One reason ends the whole run, so it's told once, however many jobs run into it.
 function halt(why) { if (run.stop) return; run.stop = true; run.why = "The run was stopped. Press Continue to go on."; $("#now").textContent = "Stopped: " + why; tell("needs", "The apply run stopped", why); }
 async function guarded(j, work) {
-  j.state = "working";
+  j.state = "working"; j.at = null; j.pasting = false; step(j, 5);
   try { await Promise.race([work(), new Promise((_, no) => { j.end = () => no(OVER()); })]); } catch (e) {
     if (j.over || e.over) return;
     if (await sentIt(j)) return applied(j);
@@ -412,11 +432,11 @@ async function start(j) {
     if (!r.board && siteTaken(j)) { j.found = Promise.resolve(r); j.state = "waiting"; j.note = ""; return draw(); }
     if (r.board || isBoard(r.url)) {
       if (j.jd) await getResume(j, "");
-      j.state = "board"; j.note = j.resume ? `Resume ready: ${j.resume.name}` : "";
+      j.state = "board"; j.note = j.resume ? `Resume ready: ${j.resume.name}` : hasResume(j) ? "" : "I may not read this site. Open it and copy the description, then press Paste description to get a resume.";
       return draw();
     }
     j.agreed = [];
-    say(j, "Opening the job");
+    step(j, 10, 28, 12); say(j, "Opening the job and reading its description");
     await open(j, r.url);
     if (!await chrome.permissions.contains({ origins: [new URL(r.url).origin + "/*"] })) {
       j.redirect = r.url;
@@ -449,7 +469,7 @@ async function go(j, from = "") {
     if (p.password) { await signIn(j, p); last = ""; continue; }
     j.signing = ""; j.onForm = p.form;
     if (p.jd?.length > Math.max(300, j.reached || j.passed ? Infinity : (j.read || "").length)) j.read = p.jd; // the fullest version seen before the form
-    if (mode() === "resume") { await getResume(j, p.jd); letGo(j); j.ran = "resume"; j.pick = false; return finish(j, "waiting", ""); }
+    if (mode() === "resume") { await getResume(j, p.jd); j.left = j.tab; letGo(j); j.ran = "resume"; j.pick = false; return finish(j, "waiting", ""); }
     if (p.form) {
       j.reached = true; // you may finish it yourself from here on
       const resume = await getResume(j, j.read || p.jd), left = await fill(j, p, resume);
@@ -502,7 +522,7 @@ async function moved(j, sig, ms = 15000) {
 async function fill(j, p, resume) {
   if (j.lettered) { say(j, "Writing the cover letter this job asks for"); await j.lettered; j.lettered = null; }
   mustBeOurs(j, await chrome.tabs.get(j.tab));
-  say(j, "Filling the form");
+  step(j, 88, 98, 25); say(j, "Filling the form");
   await script({ target: { tabId: j.tab, documentIds: [p.documentId] }, files: ["lib/match.js", "fill.js"] });
   const opts = { auto: true, source: j.source, country: countryOf(j.locations), places: j.locations, resume, papers: j.papers };
   const go = async () => (await script({ target: { tabId: j.tab, documentIds: [p.documentId] }, func: async (o) => { try { return await globalThis.__jobFormFiller.run(o); } catch (e) { globalThis.__jobFormFiller?.showError(e.message); return { failed: e.message }; } }, args: [opts] }, 280000))[0]?.result;
@@ -580,19 +600,24 @@ async function applied(j) { await record(j, "applied", CONFIRMED); if (!line().l
 function finish(j, state, note) { j.state = state; j.note = note; draw(); }
 
 // You asked for this one, so it doesn't wait for a free place, only for another form on the same site.
-function pressed(j, work) {
+function pressed(j, work, onSite = true) {
   j.busy = j.mine = true; j.quiet = false; j.later = 0;
   if (turn.id === j.id && !j.looking) turn.id = null; // you've done your part: on to the next one while this goes on by itself
   guarded(j, async () => {
-    while (inside(j)) { say(j, "Waiting for the other form on this site"); await sleep(400); if (j.over) throw OVER(); }
-    j.inside = true;
+    while (onSite && inside(j)) { say(j, "Waiting for the other form on this site"); await sleep(400); if (j.over) throw OVER(); }
+    j.inside = onSite;
     await work();
   }).finally(() => { leave(j); j.busy = j.mine = j.looking = false; if (!run.on && !count("working")) $("#now").textContent = ""; draw(); });
   draw();
 }
-function resume(j) { if (["needs", "ready", "board"].includes(j.state) && !j.busy) pressed(j, () => go(j)); }
+function resume(j) { if (["needs", "ready", "board"].includes(j.state) && !j.busy) pressed(j, () => { step(j, 10, 28, 12); say(j, "Reading the page"); return go(j); }); }
 const ACTS = { continue: resume, later, skip: (j) => set(j, "skipped", ""), sent: (j) => markSent(j) };
 chrome.runtime.onMessage.addListener((m, from, reply) => {
+  if ((m?.type === "jobhere" || m?.type === "build") && fromForm(from, chrome.runtime.id) && !isBanned(from.url)) { // the panel on a job's page: only ever about the job this page opened there
+    const j = jobIn(from.tab?.id, from.tab?.url);
+    if (m.type === "build" && j && !j.busy && j.state !== "working" && !hasResume(j)) { const no = buildFrom(j, m.jd); if (no) return void reply({ error: no }); }
+    return void reply(j ? { id: j.id, title: j.title, company: j.company, built: hasResume(j), busy: j.state === "working", note: j.note, pct: pct(j) } : { none: true });
+  }
   if (m?.type === "sleep") { sleep(Math.min(m.ms, 5000)).then(() => reply("awake")); return true; }
   const act = m?.type === "continue" ? "continue" : m?.type === "turn" && Object.hasOwn(ACTS, m.act) ? m.act : "";
   if (act === "continue") for (const j of jobs.values()) if (j.looking && j.tab === from.tab?.id) { j.looking = false; draw(); return; } // it's already going on
@@ -695,7 +720,7 @@ const row = (j, ...acts) => h("li", {}, h("span", {}, turn.id === j.id ? h("b", 
 const set = async (j, state, note) => { const log = j.state !== "waiting"; j.pick = false; j.state = state; letGo(j); if (!await record(j, state, note, log)) return; toast(state === "closed" ? "Marked as expired" : "Skipped"); };
 const skip = (j) => button("Skip", () => set(j, "skipped", ""));
 const expired = (j) => button("Already expired", () => set(j, "closed", "You marked it as expired"));
-const again = (j) => { jobs.set(j.id, j); Object.assign(j, { state: "waiting", note: "", pick: false, over: false, ran: "", doubt: "", passed: false, reached: false, read: "" }); report = report.filter((r) => r.id !== j.id); draw(); };
+const again = (j) => { jobs.set(j.id, j); Object.assign(j, { state: "waiting", note: "", pick: false, over: false, ran: "", doubt: "", passed: false, reached: false, read: "", pasting: false }); report = report.filter((r) => r.id !== j.id); draw(); };
 const back = (j) => button("Put back", async () => { jobs.set(j.id, j); if (await record(j, "needs", "Put back in the list", false)) again(j); });
 // Marked as applied, but it never went out: Job Radar takes the application back too.
 const unsent = (j) => button("I didn't send it", async () => {
@@ -710,22 +735,26 @@ async function markSent(j) {
   if (!await record(j, "applied", "You marked it as applied", log)) return;
   toast("Marked as applied in Job Radar");
 }
-function paste(j) {
-  return button("Paste description", (e) => {
-    const li = e.target.closest("li"), t = h("textarea", { placeholder: "Paste the job description here", ariaLabel: "Job description", value: j.jd || "" });
-    e.target.replaceWith(button("Build resume", () => {
-      if (t.value.trim().length < 300) return toast("That's too short to build a resume from");
-      j.jd = t.value.trim();
-      const was = j.state;
-      pressed(j, async () => {
-        // Without a resume the job stays where it is, with the reason and what you pasted, so you can try again.
-        try { await getResume(j, ""); } catch (e) { if (e.over || e.offline || [401, 429].includes(e.status)) throw e; toast(e.message); return finish(j, was, e.message); }
-        finish(j, was, `Resume ready: ${j.resume.name}`);
-      });
-    }));
-    li.append(t); t.focus();
-  });
+// Builds this job's resume from a description you gave. Returns why not, or nothing.
+function buildFrom(j, text) {
+  const jd = typeof text === "string" ? text.trim().slice(0, 30000) : "";
+  if (jd.length < 300) return "That's too short to build a resume from";
+  j.jd = jd; if (j.box) j.box.value = jd;
+  const was = j.state;
+  pressed(j, async () => {
+    // Without a resume the job stays where it is, with the reason and what you pasted, so you can try again.
+    try { await getResume(j, ""); } catch (e) { if (e.over || e.offline || [401, 429].includes(e.status)) throw e; toast(e.message); return finish(j, was, e.message); }
+    toast(`Resume ready for ${j.company}`);
+    finish(j, was, `Resume ready: ${j.resume.name}`);
+  }, false);
+  return "";
 }
+// The job that was opened in this tab, also after it was given back to the list.
+const jobIn = (tab, url) => (tab == null ? null : [...jobs.values()].find((j) => j.tab === tab || j.child === tab) || [...jobs.values()].findLast((j) => j.left === tab && !otherJob(j.url, url))) || null;
+// On every job without a resume. The box is kept with its text, whatever else changes on this page.
+const paste = (j) => (hasResume(j) ? [] : [j.pasting ? button("Build resume", () => { const no = buildFrom(j, j.box.value); if (no) toast(no); }, "go")
+  : button("Paste description", () => { j.pasting = true; draw(); j.box.value ||= j.jd || j.read || ""; j.box.focus(); })]);
+const withBox = (j, li) => { if (j.pasting && !hasResume(j)) li.append((j.box ??= h("textarea", { placeholder: "Paste the job description here", ariaLabel: "Job description", value: j.jd || "" }))); return li; };
 // Each job's line is made once and used again until something on it changes. With hundreds of jobs, making them all at every
 // keystroke is what made this page slow.
 const lines = new WeakMap(); let onList = [];
@@ -741,20 +770,20 @@ function draw() {
   const by = (...s) => [...jobs.values()].filter((j) => s.includes(j.state));
   const put = (id, list, make, empty = "") => { $("#" + id).replaceChildren(...(list.length ? list.map(make) : empty ? [h("li", { textContent: empty })] : [])); const s = $("#s-" + id); if (s && !empty) s.hidden = !list.length; };
   const queued = (state) => [...inLineOrder(by(state))].sort((a, b) => (b.id === turn.id) - (a.id === turn.id));
-  put("needs", queued("needs"), (j) => row(j, ...(j.tab ? [button("Show", () => take(j).then(draw)), button(j.redirect ? "Allow " + siteOf(j.redirect) : "Continue", () => continueJob(j), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
+  put("needs", queued("needs"), (j) => withBox(j, row(j, ...(j.tab ? [button("Show", () => take(j).then(draw)), button(j.redirect ? "Allow " + siteOf(j.redirect) : "Continue", () => continueJob(j), "go")] : [button("Open again", () => reopen(j))]), ...paste(j), sent(j), skip(j), expired(j))));
   put("ready", queued("ready"), (j) => row(j.closedTab ? { ...j, note: gone(j) } : j, ...(j.tab ? [button("Show", () => take(jobs.get(j.id)).then(draw), "go")] : [button("Open again", () => reopen(j))]), sent(j), skip(j), expired(j)));
-  put("boards", by("board"), (j) => row(j, button("Open", () => openBoard(j), "go"), ...(j.resume ? [] : [paste(j)]), sent(j), skip(j), expired(j)));
+  put("boards", by("board"), (j) => withBox(j, row(j, button("Open", () => openBoard(j), "go"), ...paste(j), sent(j), skip(j), expired(j))));
   const waiting = inOrder(by("waiting", "working")), found = waiting.filter(matches);
   const item = (j) => {
-    const about = [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : "", j.state === "waiting" ? j.doubt : ""].filter(Boolean).join(" · ");
-    const key = [j.title, j.company, about, j.url, j.state, !!j.tab, hasResume(j)].join("|"), had = lines.get(j);
+    const about = [j.state === "working" ? j.note || "Working on it" : j.relevance != null ? `${j.relevance}% match` : "", age(j.posted_at), (j.locations || [])[0], j.board ? "you open this one" : "", ...(j.state === "waiting" ? [j.note, j.doubt] : [])].filter(Boolean).join(" · ");
+    const key = [j.title, j.company, about, j.url, j.state, !!j.tab, hasResume(j), !!j.pasting].join("|"), had = lines.get(j);
     const line = had?.key === key ? had : make(j, about, key);
     if (line !== had) lines.set(j, line);
     line.box.checked = !!j.pick; line.box.disabled = run.on;
     return line.li;
   };
-  const make = (j, about, key) => { const box = h("input", { type: "checkbox", onchange: (e) => { j.pick = e.target.checked; draw(); } }); return { key, box, li: h("li", {}, h("label", { className: "pick" }, box, h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
-    h("small", {}, about, " ", link(j)), tag(j))), h("div", {}, sent(j), ...(j.state === "waiting" ? [skip(j), expired(j)] : j.tab ? [button("Show", () => { watching = j.id; show(j); })] : []))) }; };
+  const make = (j, about, key) => { const box = h("input", { type: "checkbox", onchange: (e) => { j.pick = e.target.checked; draw(); } }); return { key, box, li: withBox(j, h("li", {}, h("label", { className: "pick" }, box, h("span", {}, h("strong", { textContent: j.title }), ` · ${j.company}`,
+    h("small", {}, about, " ", link(j)), j.state === "working" ? meter(j) : tag(j))), h("div", {}, ...(j.state === "waiting" ? paste(j) : []), sent(j), ...(j.state === "waiting" ? [skip(j), expired(j)] : j.tab ? [button("Show", () => { watching = j.id; show(j); })] : [])))) }; };
   const rows = [["working", "Working on it now"], ...GROUPS].flatMap(([key, name]) => { const of = found.filter((j) => (j.state === "working" ? "working" : group(j.posted_at)) === key); return of.length ? [{ name, count: of.length }, ...of] : []; });
   const heading = (x) => { const key = `${x.name}|${x.count}`; if (!headings.has(key)) headings.set(key, h("li", { className: "group" }, h("h3", { textContent: x.name }), h("small", { textContent: `${x.count} ${x.count === 1 ? "job" : "jobs"}` }))); return headings.get(key); };
   const now = rows.map((x) => (x.name ? heading(x) : item(x)));
@@ -781,7 +810,7 @@ function draw() {
   $("#notice").textContent = mode() === "fill" ? "Your resume and details are put into each employer's form. Some sites save them as they're filled in, before you submit." : "Opens each job, reads the description, builds the resume and adds it to this extension. No form is filled.";
 }
 async function openBoard(j) { await open(j, j.url, true); show(j); }
-function reopen(j) { j.closedTab = false; j.passed = j.reached = false; j.state = "needs"; pressed(j, async () => { await open(j, j.url, true); await show(j); await go(j); }); }
+function reopen(j) { j.closedTab = false; j.passed = j.reached = false; j.state = "needs"; pressed(j, async () => { step(j, 10, 28, 12); say(j, "Opening the job and reading its description"); await open(j, j.url, true); await show(j); await go(j); }); }
 
 // ---------- what happened ----------
 const STATE = { applied: "Applied", ready: "Filled, waiting for you to submit", needs: "Needs you", closed: "Closed", error: "Didn't work", skipped: "Skipped", board: "Yours to open" };

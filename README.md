@@ -30,7 +30,8 @@ Connect the website first. Under My details choose Pair Mac and supply the same 
 3. Right-click the extension's icon and choose **Open the apply queue**. Tick some jobs and press **Start**. Approve access for the selected employers. Start stays disabled if the list cannot refresh. Reloading checks each saved tab and posting before offering recovery. Offline changes are retried on refresh.
 4. Keep that tab open. Up to five jobs are filled side by side, each in its own tab. When one needs you, you're taken to it, or get a sound and one pop-up if you're doing something else. The rest wait in line without a sound, and you go to the next one once you press Continue, submit or skip. **Do this later** puts a form at the end of the line. Two jobs on one employer's site take turns. On a Mac, notifications must be allowed for your browser in System Settings.
 5. If part of a description is behind "Show more", it is opened first, so the resume is built from the whole text. Every job in the list says **Resume built** or **No resume yet**, and you can show only one kind.
-6. Closed and broken links are listed at the bottom of the page and in Job Radar's Discord message.
+6. Every job being worked on has a progress bar with the step it is on (an estimate while a resume is written). Any job without a resume has **Paste description**, for a site the extension can't or may not read. Clicking the icon on the job's own page shows the same box, already holding the description if it could be read. The queue tab does the work, so keep it open.
+7. Closed and broken links are listed at the bottom of the page and in Job Radar's Discord message.
 
 **Only build the resumes** opens each job, reads the description and adds the resume to this extension, without touching a form.
 
