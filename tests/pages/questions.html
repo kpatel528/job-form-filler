@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Career Opportunities: Summer Intern</title>
+<!-- A made-up employer's application in the older SAP SuccessFactors look: numbered questions with real circles, and "If yes, explain" boxes.
+     The controls are guessed from what such a page shows. ?apart=1: each question stands in a row above its circles, not around them. -->
+<style>body{font:13px sans-serif;margin:16px 340px 200px 16px}.box{border:1px solid #bbb;padding:6px;margin:4px 0 10px 40px}.hint{font-size:11px;color:#555}textarea{width:90%}.f{margin:6px 0}</style>
+<h1>Career Opportunities: Summer Intern - Analyst (100001)</h1><h2>Personal Information</h2><div id="top"></div><h2>Questions</h2><div id="qs"></div>
+<button id="apply">Apply</button> <button>Save</button>
+<script>
+window.submitted = 0; document.querySelector("#apply").onclick = () => submitted++;
+const Q = new URLSearchParams(location.search), HEAR = ["Corporate Website", "Internal", "Campus", "Rehire", "Employee Referral", "LinkedIn", "Indeed", "Glassdoor", "Workopolis", "Event / Other"];
+document.querySelector("#top").innerHTML = [["Self describe your pronoun", ""], ["* First Name", ""], ["* Preferred Location", "Manitoba"]].map(([l, v], i) => `<div class="f"><label for="t${i}">${l}</label> <input id="t${i}" value="${v}"></div>`).join("") + `<div class="f"><label for="h0">* How did you hear about this position?</label> <select id="h0"><option value="">No Selection</option>${HEAR.map((x) => `<option>${x}</option>`).join("")}</select></div><div class="f"><label for="h1">If other, please identify source:</label> <textarea id="h1"></textarea></div>`;
+const YN = ["Yes", "No"], LIST = [["a. Are you legally entitled to work in Canada?", YN], ["b. In the past, have you worked for Birch or any subsidiaries of Birch, including Maple Wealth or Cedar Investments?", YN], ["c. How did you hear about this position?", HEAR],
+  ["c. If other, please identify the source. If you were referred, please indicate the first and last name of the employee that referred you."], ["d. Do you currently have any relatives working for Maple Wealth?", YN], ["e. If yes, please specify your name and relationship. If no, please type N/A."],
+  ["f. Do you meet the minimum educational requirements for the position?", YN], ["g. Do you meet the minimum language requirements for the position?", YN], ["h. Do you understand the time commitment requirements for this position?", YN], ["i. Do you understand the working arrangements (i.e. hybrid, in-office) requirements for this position?", YN],
+  ["j. Are you currently involved in other employment, business ventures, community or volunteer activities or an officer or director of any corporation for which you intend to continue during your association with Maple Wealth?", YN], ["k. If yes, please enter a brief explanation in the field below."]];
+document.querySelector("#qs").innerHTML = LIST.map(([q, o], i) => {
+  const ask = `<div><span>${i + 1}.</span> <span style="color:red">*</span> <span>${q}</span></div>`, box = o ? `<div class="box">${o.map((x, k) => `<div><input type="radio" name="q${i}" id="q${i}_${k}" value="${k}"><label for="q${i}_${k}">${x}</label></div>`).join("")}</div>` : `<div class="hint">Answer size should be 2,000 characters or less.</div><textarea id="q${i}" maxlength="2000"></textarea>`;
+  return Q.get("apart") ? `<div>${ask}</div><div>${box}</div>` : `<div class="q">${ask}${box}</div>`;
+}).join("");
+window.said = () => LIST.map(([, o], i) => (o ? o[[...document.querySelectorAll(`[name=q${i}]`)].findIndex((x) => x.checked)] || "" : document.querySelector(`#q${i}`).value));
+</script></html>

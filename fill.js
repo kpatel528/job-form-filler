@@ -67,7 +67,7 @@ globalThis.__jobFormFiller ??= (() => {
     const near = nearbyText([el]);
     return (near && !EMPTY.test(near) ? near : above(el)) + star || el.placeholder || "";
   };
-  const EMPTY = /^\W*((select|choose)( one| an option)?|search|attach)?\W*(required)?\W*$/i; // words that name the box, not the question
+  const EMPTY = /^\W*((select|choose)( one| an option)?|search|attach|answer size should be [\d,. ]+ characters or less)?\W*(required)?\W*$/i; // words about the box, not the question
   // The text right above a box, however the page is built. Stops at the box before it, so it can't take another question's words.
   function above(el) {
     for (let x = el, i = 0; x && x !== document.body && i < 10; x = x.parentElement, i++) {
@@ -181,7 +181,7 @@ globalThis.__jobFormFiller ??= (() => {
       const single = els.length === 1 && type === "checkbox";
       const sharedGroup = group && els.every((x) => group.contains(x)) ? group : null;
       const legend = sharedGroup ? byIds(sharedGroup) || text(sharedGroup.querySelector("legend")) : "";
-      out.push({ kind: single ? "tick" : type, el, els, group: sharedGroup, opts, label: single ? optionLabel(el) || nearbyText([el]) : legend || nearbyText(els, opts) });
+      out.push({ kind: single ? "tick" : type, el, els, group: sharedGroup, opts, label: single ? optionLabel(el) || nearbyText([el]) : legend || nearbyText(els, opts) || (type === "radio" ? above(el) : "") });
       return;
     }
     // SuccessFactors draws its upload boxes itself: the real one only appears in a pop-up, after a press on the plus.
@@ -809,6 +809,9 @@ globalThis.__jobFormFiller ??= (() => {
       if (["prompt", "date"].includes(f.kind) ? !visible(fieldBox(el)) : ["text", "select", "combo"].includes(f.kind) && !visible(el)) { f.state = "gone"; continue; } // an earlier answer hid this one
       f.was = current(f);
       if (row && ["odd", "yours"].includes(row.is)) { f.state = ours.has(el) ? "filled" : "had"; continue; } // never half yours and half the site's
+      // "If yes, explain": when the answer before it is no, it doesn't apply. Only a box that must be filled gets "N/A".
+      const prev = usable[usable.indexOf(f) - 1], follow = f.kind === "text" && prev ? M.followUp(f.label, { key: prev.key, value: current(prev), yesno: (prev.opts || []).length === 2 ? prev.opts.every((o) => /^(yes|no|oui|non)\b/i.test(o.trim())) : /^(yes|no|oui|non)$/i.test(current(prev)) }) : "";
+      if (follow === "yes" && f.was === "N/A" && ours.has(el) && !edited.has(el)) { type(el, ""); f.was = ""; } // the answer before it changed
       const more = f.key === "skills" && f.kind === "prompt" && f.was; // some skills are in: add the ones that aren't
       if (edited.has(el) || (f.was && !more)) { f.state = mine.has(el) ? "filled" : "had"; continue; }
       if (f.key === "secret") { f.state = "needs"; f.why = "Private, so always left for you"; continue; }
@@ -817,12 +820,17 @@ globalThis.__jobFormFiller ??= (() => {
       if (["currentJob", "relocate"].includes(hit?.key) && f.kind === "tick" && M.answer(hit, profile, { n }).yesno === false) { f.state = "had"; continue; } // rightly left unticked
       if (f.key === "skills" && f.kind === "text" && skillTags(el).length) { f.state = "had"; continue; } // it takes one skill at a time, and has some
       if (elsewhere) { f.state = f.required ? "needs" : "optional"; f.why = elsewhere; continue; }
+      if (follow && !f.was) {
+        if (follow === "no" && f.required && (await fillOne(f, { value: "N/A" }, null)) === true) { ours.add(el); f.state = "filled"; f.note = `"N/A", because you answered "${current(prev).slice(0, 40)}" just above`; continue; }
+        f.state = f.required ? "needs" : "optional"; f.why = follow === "no" ? "Doesn't apply to your answer above" : follow === "open" ? "Answer the question above it first" : "Your answer above needs a few words here"; continue;
+      }
       const past = M.findSaved(f.label, saved);
       const ans = past ? { value: past.a } : hit ? M.answer(hit, profile, { n, section, label: f.label, source: about.source, country: about.country, places: about.places, heading: f.key === "prefLocations" ? heading() : "", title: `${document.title} ${location.hostname} ${location.pathname}` }) : { why: "No saved answer for this question" };
       if (more && !ans.list) { f.state = "had"; continue; }
       if (ans.why) { f.state = f.required ? "needs" : "optional"; f.why = ans.why; continue; }
       let r;
       try { r = await fillOne(f, ans, past ? null : f.key); if (r === true) ours.add(el); } catch (e) { r = "Couldn't fill this one"; console.warn("Job Form Filler:", f.label, e); }
+      if (r === true && ["minEducation", "minLanguage", "understandHours"].includes(f.key)) f.note = "Your saved answer. Check it against this posting";
       if (r === true || more) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; f.tried = !/^(No option clearly|Left for you|Needs an? |Your answer is longer)/.test(r); }
     }
     if (!edited.has(document.activeElement)) document.activeElement?.blur?.();
