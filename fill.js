@@ -65,7 +65,9 @@ globalThis.__jobFormFiller ??= (() => {
     const raw = ownLabel(el), own = tidy(raw), star = /required/i.test(raw) && !/[*✱]/.test(own) ? " *" : "";
     if (own && !EMPTY.test(own)) return own;
     const near = nearbyText([el]);
-    return (near && !EMPTY.test(near) ? near : above(el)) + star || el.placeholder || "";
+    const over = near && !EMPTY.test(near) ? near : above(el);
+    // "Education" beside a box that says "School name" is the part of the form, not the question.
+    return (el.placeholder && over.length < 40 && partNamed(over) ? el.placeholder : over) + star || el.placeholder || "";
   };
   const EMPTY = /^\W*((select|choose)( one| an option)?|search|attach|answer size should be [\d,. ]+ characters or less)?\W*(required)?\W*$/i; // words about the box, not the question
   // The text right above a box, however the page is built. Stops at the box before it, so it can't take another question's words.
@@ -138,6 +140,21 @@ globalThis.__jobFormFiller ??= (() => {
     }
     return "";
   }
+  // A box with its own Bold and Italic buttons: what you type sits in a small page of its own, and the real box behind it is hidden.
+  function paper(el) {
+    try { for (const x of el.parentElement.querySelectorAll("iframe")) if (visible(x) && x.contentDocument?.body?.isContentEditable) return x; } catch { /* another site's frame */ }
+    return null;
+  }
+  const written = (f) => { const b = f.el.contentDocument?.body; return !b || b.classList.contains("placeholder") ? "" : b.innerText.trim(); };
+  function write(f, v) {
+    const { el, box } = f, b = el.contentDocument.body, tell = (x, ...types) => types.forEach((t) => x.dispatchEvent(new Event(t, { bubbles: true })));
+    tell(el.contentWindow, "focus"); tell(b, "focus"); // the editor clears its own grey hint
+    b.classList.remove("placeholder");
+    b.replaceChildren(...v.split("\n").flatMap((line, i) => (i ? [b.ownerDocument.createElement("br"), line] : [line])));
+    tell(b, "input", "keyup", "change", "blur"); tell(el.contentWindow, "blur");
+    const kept = v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>"); // what such an editor stores
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, kept); fire(box, "input", "change");
+  }
   function consider(el, out, done) {
     if (done.has(el) || el.disabled || el.readOnly) return;
     const tag = el.tagName, type = typeOf(el);
@@ -187,6 +204,7 @@ globalThis.__jobFormFiller ??= (() => {
     // SuccessFactors draws its upload boxes itself: the real one only appears in a pop-up, after a press on the plus.
     if (el.matches(".attachmentField") && visible(el) && !el.querySelector("input[type=file]")) { out.push({ kind: "file", slot: true, el, els: [el], label: text(el.querySelector("label")) || nearbyText([el]) }); return; }
     if (type === "file") { out.push({ kind: "file", el, els: [el], label: [nearbyText([el]), fileButton(el), byIds(el.closest("[role=group]") || el), text(el.labels?.[0]), el.name, el.id].join(" ") }); return; }
+    if (tag === "TEXTAREA" && !visible(el) && paper(el)) { const page = paper(el); out.push({ kind: "rich", el: page, box: el, els: [page], label: ownLabel(el) || el.placeholder || nearbyText([page]) }); return; }
     const combo = el.getAttribute("role") === "combobox" || (tag === "BUTTON" && el.getAttribute("aria-haspopup") === "listbox");
     const plain = tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" && !["hidden", "submit", "button", "image", "reset", "range", "color", "search"].includes(type)) || (tag === "INPUT" && combo);
     if ((!combo && !plain) || !visible(el) || el.getAttribute("aria-hidden") === "true" || (el.tabIndex === -1 && !combo) || /captcha/i.test(`${el.name} ${el.id}`)) return;
@@ -200,6 +218,7 @@ globalThis.__jobFormFiller ??= (() => {
   function current(f) {
     const { el, els, kind } = f;
     if (kind === "text") return el.value.trim();
+    if (kind === "rich") return written(f);
     if (kind === "prompt") return pills(el).join("; ");
     if (kind === "date") return els.every((x) => x.value.trim()) ? els.map((x) => x.value.trim()).join("/") : "";
     if (kind === "select") { const o = el.selectedOptions[0]; return !o || !o.value || noSelection(o.text) || /^(select|choose|please|--|-)|^$/i.test(o.text.trim()) ? "" : o.text.trim(); }
@@ -447,7 +466,7 @@ globalThis.__jobFormFiller ??= (() => {
     }
   }
   async function addEntries() {
-    if (!document.querySelector("[data-automation-id]")) return addRows();
+    if (!document.querySelector("[data-automation-id]")) { await addRows(); return addMore(); }
     for (const [part, title, want, probe] of [["job", /^(work |professional )?experience$|^employment( history)?$/i, (profile.experience || []).filter((e) => e.isJob).length, "jobTitle"], ["edu", /^education$/i, (profile.education || []).length, "school"]]) {
       const find = () => {
         for (const b of document.querySelectorAll("button")) {
@@ -504,6 +523,7 @@ globalThis.__jobFormFiller ??= (() => {
     const { el, els, kind } = f;
     if (kind === "prompt") return ans.yesno === undefined ? fillPrompt(f, ans, k) : "Left for you";
     if (kind === "date") return fillDate(f, ans);
+    if (kind === "rich") { if (!ans.value) return "Left for you"; write(f, ans.value); await quiet(60, 300); return !!written(f) || "The form didn't accept your saved answer"; }
     if (kind === "text") {
       const wantsDay = el.type === "date" || /\b[dj]{2}\b/i.test(el.placeholder);
       const day = (k === "startDate" || (ans.exact && wantsDay)) && String(ans.exact || ans.value).match(/^(\d{4})-(\d\d)-(\d\d)$/);
@@ -670,7 +690,7 @@ globalThis.__jobFormFiller ??= (() => {
     job: { probe: "jobTitle", name: "company", mine: () => (profile.experience || []).filter((e) => e.isJob), of: (e) => [e.company, e.title], word: "work experience" },
     edu: { probe: "school", name: "school", mine: () => profile.education || [], of: (e) => [e.school, e.school], word: "education" },
   };
-  const INROW = ["jobTitle", "company", "jobDescription", "jobLocation", "location", "city", "currentJob", "school", "degree", "field", "gpa", "start", "end", "startMonth", "startYear", "endMonth", "endYear"];
+  const INROW = ["jobTitle", "company", "jobDescription", "jobLocation", "location", "city", "currentJob", "school", "degree", "field", "gpa", "start", "end", "startMonth", "startYear", "endMonth", "endYear", "startEnd", "qualification"];
   const words = (s) => M.norm(s).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2 && !/^(the|and|inc|ltd|corp|company|group|college|university|institute|school|polytechnic|of)$/.test(w));
   const like = (a, b) => { const x = words(a), y = words(b); return !!M.norm(a) && (M.norm(a) === M.norm(b) || x.some((w) => y.includes(w))); };
   // Each entry on the page: its boxes, and whose it is. "mine" is in your details, "blank" is empty, "odd" is neither.
@@ -689,6 +709,7 @@ globalThis.__jobFormFiller ??= (() => {
           if (unit) k = ["start", "end"][seen[unit]++] + (unit === "month" ? "Month" : "Year");
           if (["location", "city"].includes(k)) k = part === "job" ? "jobLocation" : null;
           if (part === "edu" && k === "jobDescription") k = "none"; // yours to write
+          if (!k && /^\W*notes?\W*$/i.test(y.f.label)) k = part === "job" ? "jobDescription" : "eduNote";
           if (k && !/undefined/.test(k)) cells.push({ f: y.f, key: k });
         }
         return { part, box, cells };
@@ -698,7 +719,7 @@ globalThis.__jobFormFiller ??= (() => {
         r.title = v(H.name) || title || v("jobDescription").slice(0, 40);
         const i = list.findIndex((e, n) => !taken.has(n) && (v(H.name) ? like(v(H.name), H.of(e)[0]) : like(title, H.of(e)[1])));
         if (i >= 0) { r.is = "mine"; r.n = i; taken.add(i); }
-        else if (!["jobTitle", "company", "school", "degree", "field", "jobDescription"].some(v)) r.is = "blank";
+        else if (!["jobTitle", "company", "school", "degree", "field", "jobDescription", "qualification", "eduNote", "startEnd"].some(v)) r.is = "blank";
         else r.is = r.cells.some((c) => edited.has(c.f.el)) || (name && ours.has(name.f.el)) ? "yours" : "odd"; // you typed in it, or I did
       }
       for (const r of rows) if (r.is === "blank") { const i = list.findIndex((_, n) => !taken.has(n)); r.n = i < 0 ? list.length : i; if (i >= 0) taken.add(i); }
@@ -737,6 +758,23 @@ globalThis.__jobFormFiller ??= (() => {
     draw("Those skills are off the form.");
   }
   let odd = [], ours = new WeakSet();
+  const placedIn = new WeakSet(), grown = new Set(); // boxes of one job or school, never remembered as an answer; parts that got their extra entries
+  // "Add Education" under entries that are already on the page: one more for each school or job of yours that has none. Never twice, in case you delete one.
+  async function addMore() {
+    for (const [part, H] of Object.entries(HISTORY)) {
+      const rows = () => historyRows(scan()).filter((r) => r.part === part), want = Math.min(H.mine().length, 5), name = part === "edu" ? /^\W*add (another )?(education|school)\W*$/i : /^\W*add (another )?((work )?experience|employment|job)\W*$/i;
+      const add = () => [...document.querySelectorAll("a,button,[role=button]")].find((x) => visible(x) && name.test(x.textContent.replace(/\s+/g, " ").trim()) && !(x.tagName === "A" && /^https?:/i.test(x.getAttribute("href") || "")));
+      if (grown.has(part) || !add() || !rows().length) continue;
+      grown.add(part);
+      for (let now = rows(); now.filter((r) => ["mine", "blank"].includes(r.is)).length < want && now.length < 8 && add(); ) {
+        const had = now.length;
+        press(add());
+        if (!(await until(() => rows().length > had, 3000))) break;
+        await quiet(80, 300);
+        now = rows();
+      }
+    }
+  }
   const oddLine = (part) => { const rows = odd.filter((r) => r.part === part); return rows.length ? `${rows.length} ${HISTORY[part].word} ${rows.length > 1 ? "entries that aren't" : "entry that isn't"} in your details` : ""; };
   const oddParts = () => Object.keys(HISTORY).filter(oddLine);
   // The site's own Remove button inside one entry, never one that is a link to another page or about a file.
@@ -772,6 +810,7 @@ globalThis.__jobFormFiller ??= (() => {
         const ans = M.answer({ key: c.key }, profile, { n, section: part, label: c.f.label });
         if (!ans.why && (await fillOne(c.f, ans, c.key).catch(() => false)) === true) { ours.add(c.f.el); continue; }
         if (c.f.kind === "text") type(c.f.el, "");
+        else if (c.f.kind === "rich") write(c.f, "");
         else if (c.f.kind === "select") { c.f.el.selectedIndex = [...c.f.el.options].findIndex((o) => !o.value || noSelection(o.text)); fire(c.f.el, "input", "change"); }
       }
     }
@@ -791,8 +830,10 @@ globalThis.__jobFormFiller ??= (() => {
     for (const f of usable) {
       const { el } = f;
       if (!el.isConnected) continue;
-      const row = placed.get(el), hit = row ? (row.key === "none" ? null : { key: row.key }) : M.classify(f.label, { name: el.name, id: el.id, type: el.type, autocomplete: el.autocomplete });
+      const row = placed.get(el); if (row) placedIn.add(el);
+      const hit = row ? (row.key === "none" ? null : { key: row.key }) : M.classify(f.label, { name: el.name, id: el.id, type: el.type, autocomplete: el.autocomplete });
       f.key = hit?.key;
+      if (f.key === "resumeLanguage" && (!f.required || document.querySelector("[data-automation-id]") || usable.filter((x) => /^\W*language\W*$/i.test(x.label)).length > 1)) f.key = hit.key = "none"; // a list of the languages you speak, not the resume's own
       const around = !row && WHAT.includes(f.key) ? sectionOf(el) : {}, part = row?.part || partOf(el) || around.part;
       if (part) section = part;
       if (part === "edu" && f.key === "country") f.key = hit.key = "schoolCountry"; // where the school is, not where you live
@@ -830,6 +871,8 @@ globalThis.__jobFormFiller ??= (() => {
       if (ans.why) { f.state = f.required ? "needs" : "optional"; f.why = ans.why; continue; }
       let r;
       try { r = await fillOne(f, ans, past ? null : f.key); if (r === true) ours.add(el); } catch (e) { r = "Couldn't fill this one"; console.warn("Job Form Filler:", f.label, e); }
+      if (r === true && ans.note) f.note = ans.note;
+      if (r === true && f.key === "degree" && /highest/i.test(f.label) && M.answer({ key: "eduNote" }, profile, {}).value) f.note = "You haven't finished this one yet. Please check it's what they mean";
       if (r === true && ["minEducation", "minLanguage", "understandHours"].includes(f.key)) f.note = "Your saved answer. Check it against this posting";
       if (r === true || more) f.state = "filled"; else { f.state = f.required ? "needs" : "optional"; f.why = r; f.tried = !/^(No option clearly|Left for you|Needs an? |Your answer is longer)/.test(r); }
     }
@@ -1166,7 +1209,7 @@ globalThis.__jobFormFiller ??= (() => {
   }
 
   // ---------- remembering what the person typed ----------
-  const learnable = () => fields.filter((f) => (f.state === "needs" || f.state === "optional") && !["tick", "date"].includes(f.kind) && f.key !== "secret" && f.key !== "promise" && f.el.isConnected && M.canRemember(f.label) && current(f));
+  const learnable = () => fields.filter((f) => (f.state === "needs" || f.state === "optional") && !["tick", "date", "rich"].includes(f.kind) && !placedIn.has(f.el) && f.key !== "secret" && f.key !== "promise" && f.el.isConnected && M.canRemember(f.label) && current(f));
   async function remember() {
     const list = learnable();
     if (list.length) await chrome.runtime.sendMessage({ type: "remember", answers: list.map((f) => ({ q: f.label.replace(/\s*[*✱]\s*/g, " ").trim(), a: current(f) })) });

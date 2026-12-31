@@ -1,0 +1,25 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Post a Resume</title>
+<!-- A made-up resume form of a job board: boxes named only by their grey hint, the part's name beside them, and notes in an editor that keeps what
+     you type in a small page of its own (made in the style of bootstrap-wysihtml5). The controls are guessed from what such a page shows. -->
+<style>body{font:14px sans-serif;margin:16px 340px 200px 16px}.row{display:flex;gap:12px;margin:8px 0}.row>.l{width:170px;font-weight:bold;text-transform:uppercase;font-size:11px}.row>.r{flex:1}.r input,.r select,iframe{display:block;width:95%;margin:4px 0;height:26px;box-sizing:border-box}iframe{height:80px;border:1px solid #aaa}</style>
+<h2>Post a Resume</h2><div><h3>No Name</h3><p>4165550100</p></div><div><h4>General Information</h4><div id="gen"></div></div>
+<div><h4>Resume Details</h4><div class="row"><div class="l">Education</div><div class="r"><div id="edu"></div><a href="#" id="addEdu"><i>+</i> Add Education</a> <a href="#" class="del" data-k="edu">Delete</a></div></div>
+<div class="row"><div class="l">Work Experience</div><div class="r"><div id="job"></div><a href="#" id="addJob"><i>+</i> Add Experience</a> <a href="#" class="del" data-k="job">Delete</a></div></div></div>
+<button id="preview">Preview</button>
+<script>
+const Q = new URLSearchParams(location.search), $ = (s) => document.querySelector(s); window.pressed = []; $("#preview").onclick = () => pressed.push("preview");
+const G = [["Job Location", ["Alberta", "British Columbia", "Ontario", "Quebec"]], ["Category", ["Accounting", "Engineering", "IT/Software", "Sales & Marketing"]], ["Language", ["English", "French"]], ["Highest Degree Level", ["High School", "Bachelor's Degree", "Master's Degree"]], ["Total Years of Experience", ["No experience", "Less than 1 year", "1-2 years", "3-5 years", "More than 5 years"]], ["Expected Job Level", ["Internship", "Entry Level", "Manager"]]];
+$("#gen").innerHTML = `<div class="row"><div class="l">Resume Title *</div><div class="r"><input value="Resume Online" readonly></div></div>` + G.map(([l, o], i) => `<div class="row"><div class="l">${l} *</div><div class="r"><select id="g${i}"><option value="">Select ${l}</option>${o.map((x) => `<option>${x}</option>`).join("")}</select></div></div>`).join("");
+function entry(k) {
+  const d = document.createElement("div"); d.className = "one"; d.innerHTML = (k === "edu" ? ["School name", "Qualification(s)", "Start/end date"] : ["Employer", "Job Title", "Start/end date"]).map((x) => `<input placeholder="${x}">`).join("") + `<div class="bar"><a href="#">Bold</a> <a href="#">Italic</a></div><textarea placeholder="Note" style="display:none"></textarea><iframe></iframe>`;
+  $("#" + k).append(d);
+  const t = d.querySelector("textarea"), w = d.querySelector("iframe").contentWindow, b = w.document.body; b.contentEditable = "true"; b.className = "placeholder"; b.textContent = "Note";
+  w.addEventListener("focus", () => { if (b.classList.contains("placeholder")) { b.classList.remove("placeholder"); b.textContent = ""; } });
+  w.addEventListener("blur", () => { if (!b.textContent.trim()) { b.classList.add("placeholder"); b.textContent = "Note"; } });
+  if (!Q.get("still")) setInterval(() => { t.value = b.classList.contains("placeholder") ? "" : b.innerHTML; }, 100);
+}
+entry("edu"); entry("job");
+for (const [id, k] of [["#addEdu", "edu"], ["#addJob", "job"]]) $(id).onclick = (e) => { e.preventDefault(); pressed.push(k); if (!Q.get("stuck")) setTimeout(() => entry(k), 80); };
+document.querySelectorAll(".del").forEach((x) => (x.onclick = (e) => { e.preventDefault(); pressed.push("delete"); $("#" + x.dataset.k).lastChild?.remove(); }));
+window.got = () => ({ gen: G.map((_, i) => $("#g" + i).value), rows: ["edu", "job"].map((k) => [...document.querySelectorAll(`#${k} .one`)].map((d) => [...d.querySelectorAll("input,textarea")].map((x) => x.value))) });
+</script></html>
